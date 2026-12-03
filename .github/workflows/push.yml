@@ -44,9 +44,12 @@ jobs:
           [vars]
           DB_URL = "https://opferchat-default-rtdb.europe-west1.firebasedatabase.app"
           PROJECT_ID = "opferchat"
+          [triggers]
+          crons = ["*/30 * * * *"]
           EOF
           cat > worker.js <<'EOF'
-          // Opferchat Push: verschickt Push-Benachrichtigungen an die Android-App (Firebase Cloud Messaging), setzt Passwörter neu und liefert TURN-Zugangsdaten für Anrufe
+          // Opferchat Push: verschickt Push-Benachrichtigungen an die Android-App (Firebase Cloud Messaging), setzt Passwörter neu (auch „Passwort vergessen“ per E-Mail),
+          // liefert TURN-Zugangsdaten für Anrufe, löscht Konten endgültig (Owner) und räumt Konten auf, die 6 Monate nicht benutzt wurden
           const enc = new TextEncoder(), dec = new TextDecoder();
           let AT = null, ATX = 0, JW = null, JWX = 0;
           const b64u = buf => { let s = ''; const u = new Uint8Array(buf); for (let i = 0; i < u.length; i++) s += String.fromCharCode(u[i]); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') };
@@ -80,7 +83,7 @@ jobs:
             const key = await crypto.subtle.importKey('jwk', { kty: jwk.kty, n: jwk.n, e: jwk.e, alg: 'RS256', ext: true }, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify']);
             const ok = await crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, b64dec(parts[2]), enc.encode(parts[0] + '.' + parts[1]));
             if (!ok) throw new Error('sig');
-            return P.sub;
+            return P;
           }
 
           async function db(env, path, o = {}) {
@@ -151,7 +154,7 @@ jobs:
               const done = await db(env, 'pushd/rq_' + rid + '/' + uid);
               if (done && done === r.ts) return { n: 0 };
               await db(env, 'pushd/rq_' + rid + '/' + uid, { m: 'PUT', b: r.ts });
-              const who = (await db(env, 'users/' + uid + '/name')) || 'Jemand';
+              const who = await dname(env, uid);
               return { n: await send(env, [rid], 'rq', uid, { title: 'Nachrichtenanfrage', body: who + ' möchte dir schreiben', channel: 'msgs', type: 'rq' }, budget) };
             }
             // Anfrage im Feed: nur der öffentliche Name und der Text gehen raus, nie das Konto dahinter
@@ -178,7 +181,7 @@ jobs:
             if (!pub && !g) return { e: 'nogroup' };
             const members = pub ? [] : Object.keys(g.dm || g.members || {});
             if (!pub && !members.includes(uid)) return { e: 'member' };
-            const NM = {}; const name = async u => { if (NM[u]) return NM[u]; try { NM[u] = (await db(env, 'users/' + u + '/name')) || 'Jemand' } catch (e) { NM[u] = 'Jemand' } return NM[u] };
+            const NM = {}; const name = async u => { if (NM[u]) return NM[u]; NM[u] = await dname(env, u); return NM[u] };
             // Anruf vorbei, abgelehnt oder woanders angenommen: Klingeln auf den Handys beenden (self: nur die eigenen Geräte)
             if (body.callend) {
               if (pub) return { e: 'pub' };
@@ -223,6 +226,124 @@ jobs:
             return { ok: 1 };
           }
 
+
+          // Anzeigename (darf doppelt vorkommen), sonst der Username
+          async function dname(env, u) {
+            try { const d = await db(env, 'users/' + u + '/dn'); if (typeof d === 'string' && d) return d; return (await db(env, 'users/' + u + '/name')) || 'Jemand' } catch (e) { return 'Jemand' }
+          }
+
+          // ---------- Konto endgültig löschen: vom Owner oder nach 6 Monaten ohne Besuch ----------
+          const USERNODES = ['users', 'pp', 'me', 'blocks', 'avatars', 'roles', 'rqon', 'adv', 'egg', 'redeem', 'bans', 'uchats', 'push', 'rl', 'mystk', 'ufol', 'cr', 'txl', 'txs', 'gb', 'inv', 'wh', 'whm', 'to',
+            'st', 'stm', 'stl', 'stw', 'iv', 'ivc', 'ivn', 'ivs', 'frl', 'snk', 'snkr', 'fvd', 'fmut', 'ring', 'priv', 'tx', 'blockedby'];
+          const MEDIA = ['imgs', 'auds', 'vids', 'files', 'stks'];
+          const FDEL = ['fm', 'fimg', 'fvid', 'fv', 'fpd', 'fc', 'fcv', 'fcd', 'frp', 'frc'];
+          const qv = v => encodeURIComponent(JSON.stringify(v));
+          const okKey = k => typeof k === 'string' && k.length > 0 && k.length <= 120 && !/[.#$\[\]\/]/.test(k);
+          async function authDel(env, u) {
+            const t = await accessToken(env);
+            const r = await fetch('https://identitytoolkit.googleapis.com/v1/projects/' + env.PROJECT_ID + '/accounts:delete', { method: 'POST', headers: { Authorization: 'Bearer ' + t, 'Content-Type': 'application/json' }, body: JSON.stringify({ localId: u }) });
+            if (r.ok) return 1;
+            const e = await r.text(); if (/USER_NOT_FOUND/.test(e)) return 1;
+            console.log('authdel', r.status, e.slice(0, 200)); return 0;
+          }
+          // Löscht in Schritten (Cloudflare erlaubt nur wenige Anfragen pro Aufruf); der Stand liegt in purgeq/<uid>
+          async function purge(env, u, max) {
+            const B = { n: 0, max: max || 40 };
+            const get = async (p, q) => { B.n++; return db(env, p, q ? { q } : {}) };
+            const st = (await get('purgeq/' + u)) || {};
+            const done = st.done || {};
+            let usr = st.usr;
+            if (!usr) { const x = (await get('users/' + u)) || {}; usr = { name: typeof x.name === 'string' ? x.name : null, fp: typeof x.fp === 'string' ? x.fp : null } }
+            const gids = Object.keys((await get('uchats/' + u, 'shallow=true')) || {}).filter(okKey);
+            for (const x of ['allgemein', 'updates']) if (!gids.includes(x)) gids.push(x);
+            const o = {};
+            for (const gid of gids) {
+              if (done[gid]) continue;
+              if (B.n > B.max - 10) break;
+              const dm = gid === 'allgemein' || gid === 'updates' ? null : await get('groups/' + gid + '/dm');
+              if (dm && typeof dm === 'object') {
+                // Privatchat: ganz weg, auch bei der anderen Person
+                for (const k of ['groups', 'chatmsgs', 'fl', 'reads', 'typing', 'dlv', 'calls', ...MEDIA]) o[k + '/' + gid] = null;
+                for (const x of Object.keys(dm)) if (x !== u && okKey(x)) o['uchats/' + x + '/' + gid] = null;
+              } else {
+                // Gruppe: austreten, eigene Nachrichten löschen
+                if (gid !== 'allgemein' && gid !== 'updates') { o['groups/' + gid + '/members/' + u] = null; o['groups/' + gid + '/adm/' + u] = null }
+                o['reads/' + gid + '/' + u] = null; o['typing/' + gid + '/' + u] = null;
+                const ms = (await get('chatmsgs/' + gid, 'orderBy=' + qv('uid') + '&equalTo=' + qv(u))) || {};
+                for (const mid of Object.keys(ms)) { if (!okKey(mid)) continue; o['chatmsgs/' + gid + '/' + mid] = null; for (const k of MEDIA) o[k + '/' + gid + '/' + mid] = null }
+              }
+              done[gid] = 1;
+            }
+            const left = gids.filter(g => !done[g]).length;
+            if (left) { o['purgeq/' + u] = { done, usr, t: st.t || Date.now() }; B.n++; await db(env, '', { m: 'PATCH', b: o }); return { more: left } }
+            for (const k of USERNODES) o[k + '/' + u] = null;
+            const bl = (await get('blocks/' + u, 'shallow=true')) || {}; for (const x of Object.keys(bl)) if (okKey(x)) o['blockedby/' + x + '/' + u] = null;
+            const bb = (await get('blockedby/' + u, 'shallow=true')) || {}; for (const x of Object.keys(bb)) if (okKey(x)) o['blocks/' + x + '/' + u] = null;
+            // Username freigeben
+            let nk = usr.name ? usr.name.toLowerCase() : null;
+            if (!nk) { const b = await get('bans/' + u + '/name'); if (typeof b === 'string') nk = b.toLowerCase() }
+            if (nk && okKey(nk)) { const ne = await get('names/' + nk); if (ne && ne.uid === u) o['names/' + nk] = null }
+            // Feed: öffentliches Profil und Beiträge
+            const fp = usr.fp;
+            if (fp && /^[A-Za-z0-9_-]{4,40}$/.test(fp)) {
+              const posts = Object.keys((await get('fp', 'orderBy=' + qv('a') + '&equalTo=' + qv(fp))) || {});
+              for (const id of posts) { if (!okKey(id)) continue; o['fp/' + id] = null; for (const k of FDEL) o[k + '/' + id] = null }
+              for (const n of ['ff', 'fx']) { for (const id of Object.keys((await get(n + '/' + fp, 'shallow=true')) || {})) if (okKey(id)) for (const k of FDEL) o[k + '/' + id] = null; o[n + '/' + fp] = null }
+              const pb = await get('fpub/' + fp); if (pb && typeof pb.n === 'string' && okKey(pb.n.toLowerCase())) o['fnames/' + pb.n.toLowerCase()] = null;
+              for (const k of ['fpo', 'fpub', 'fpav', 'fblk', 'fblkby', 'fuc', 'ffol', 'fcn', 'fin']) o[k + '/' + fp] = null;
+            }
+            o['purgeq/' + u] = null;
+            await db(env, '', { m: 'PATCH', b: o });
+            return { done: 1, auth: await authDel(env, u) };
+          }
+          async function ownerPurge(env, caller, body) {
+            const u = String(body.u || '');
+            if (!/^[A-Za-z0-9]{6,64}$/.test(u) || u === caller) return { e: 'u' };
+            if ((await db(env, 'roles/' + caller + '/own')) !== true) return { e: 'own' };
+            if ((await db(env, 'roles/' + u + '/own')) === true) return { e: 'owner' };
+            return purge(env, u, 40);
+          }
+          // „Passwort vergessen“: der Link aus der E-Mail meldet kurz mit der bestätigten Adresse an; passt sie zum Username, gibt es ein neues Passwort
+          async function pwReset(env, tok, body) {
+            const em = String(tok.email || '').toLowerCase();
+            if (!em || tok.email_verified !== true) return { e: 'mail' };
+            const n = String(body.n || '').trim().toLowerCase();
+            if (!n || n.length > 40 || !okKey(n)) return { e: 'name' };
+            const pw = String(body.pw || ''); if (pw.length < 6 || pw.length > 128) return { e: 'pw' };
+            const ne = await db(env, 'names/' + n); if (!ne || typeof ne.uid !== 'string') return { e: 'name' };
+            const r = ne.uid;
+            if (await db(env, 'bans/' + r)) return { e: 'ban' };
+            const m = await db(env, 'priv/' + r + '/m'); if (typeof m !== 'string' || m.toLowerCase() !== em) return { e: 'nomail' };
+            const res = await setPw(env, r, { pw }); if (!res.ok) return res;
+            if (tok.sub !== r && !(await db(env, 'users/' + tok.sub + '/name'))) await authDel(env, tok.sub);
+            return { ok: 1 };
+          }
+          async function warnPush(env, u, days) {
+            const mine = (await db(env, 'push/' + u)) || {};
+            if (!Object.keys(mine).length) return 0;
+            return send(env, [u], 'warn', null, { title: 'Opferchat', body: 'Du warst lange nicht da. In ' + days + ' Tagen wird dein Account gelöscht. Öffne Opferchat einmal, damit er bleibt.', channel: 'msgs', type: 'warn' }, { left: 6, all: { [u]: mine } });
+          }
+          // Täglich mehrmals: angefangenes Löschen fertig machen, sonst den ältesten Account löschen, der 6 Monate nicht da war (vorher 2 Wochen Warnung)
+          async function cron(env) {
+            const now = Date.now(), DAY = 864e5, cut = now - 180 * DAY, warnAt = now - 166 * DAY;
+            const pend = Object.keys((await db(env, 'purgeq', { q: 'shallow=true' })) || {})[0];
+            if (pend) return purge(env, pend, 40);
+            const old = (await db(env, 'users', { q: 'orderBy=' + qv('seen') + '&endAt=' + warnAt + '&limitToFirst=25' })) || {};
+            const ids = Object.keys(old).filter(u => /^[A-Za-z0-9]{6,64}$/.test(u));
+            if (!ids.length) return { n: 0 };
+            const roles = (await db(env, 'roles')) || {};
+            const o = {}; let target = null, warned = 0;
+            for (const u of ids.sort((a, b) => ((old[a] || {}).seen || 0) - ((old[b] || {}).seen || 0))) {
+              const x = old[u] || {}, r = roles[u] || {};
+              if (r.own || r.adm) continue;
+              if (typeof x.seen !== 'number') { if (x.name) o['users/' + u + '/seen'] = now; continue }
+              if (x.seen < cut) { if (!target) target = u; continue }
+              if (!x.dw && warned < 5) { o['users/' + u + '/dw'] = now; warned++; try { await warnPush(env, u, Math.max(1, Math.ceil((x.seen + 180 * DAY - now) / DAY))) } catch (e) { console.log('warn', String(e)) } }
+            }
+            if (Object.keys(o).length) await db(env, '', { m: 'PATCH', b: o });
+            return target ? purge(env, target, 34) : { n: 0, warned };
+          }
+
           let TC = null, TCX = 0;
           async function turn(env) {
             if (!env.TURN_KEY_ID || !env.TURN_KEY_TOKEN) return { iceServers: [] };
@@ -237,14 +358,15 @@ jobs:
 
           const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type, Authorization' };
           export default {
+            async scheduled(ev, env, ctx) { ctx.waitUntil(cron(env).then(r => console.log('cron', JSON.stringify(r))).catch(e => console.log('cron Fehler', String(e)))) },
             async fetch(req, env) {
               if (req.method === 'OPTIONS') return new Response(null, { headers: CORS });
               const url = new URL(req.url);
               if (req.method === 'GET') return new Response('Opferchat Push läuft', { headers: CORS });
-              if (!['/notify', '/pw', '/turn'].includes(url.pathname) || req.method !== 'POST') return new Response('nicht gefunden', { status: 404, headers: CORS });
-              let uid;
-              try { uid = await verifyIdToken((req.headers.get('Authorization') || '').replace(/^Bearer /, ''), env.PROJECT_ID) } catch (e) { return new Response('nicht angemeldet', { status: 401, headers: CORS }) }
-              try { const body = await req.json().catch(() => ({})); const r = url.pathname === '/pw' ? await setPw(env, uid, body) : url.pathname === '/turn' ? await turn(env) : await notify(env, uid, body); return new Response(JSON.stringify(r), { headers: { ...CORS, 'Content-Type': 'application/json' } }) }
+              if (!['/notify', '/pw', '/turn', '/purge', '/pwreset'].includes(url.pathname) || req.method !== 'POST') return new Response('nicht gefunden', { status: 404, headers: CORS });
+              let tok, uid;
+              try { tok = await verifyIdToken((req.headers.get('Authorization') || '').replace(/^Bearer /, ''), env.PROJECT_ID); uid = tok.sub } catch (e) { return new Response('nicht angemeldet', { status: 401, headers: CORS }) }
+              try { const body = await req.json().catch(() => ({})); const p = url.pathname; const r = p === '/pw' ? await setPw(env, uid, body) : p === '/turn' ? await turn(env) : p === '/purge' ? await ownerPurge(env, uid, body) : p === '/pwreset' ? await pwReset(env, tok, body) : await notify(env, uid, body); return new Response(JSON.stringify(r), { headers: { ...CORS, 'Content-Type': 'application/json' } }) }
               catch (e) { console.log('Fehler', String(e)); return new Response('Fehler', { status: 500, headers: CORS }) }
             }
           };
