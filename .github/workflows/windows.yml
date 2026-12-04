@@ -1,0 +1,750 @@
+name: Windows-App bauen
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/windows.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Programm anlegen
+        run: |
+          mkdir -p desk/build
+          cd desk
+          cat > main.js <<'EOF'
+          'use strict';
+          /* Opferchat für Windows: ein Fenster um https://opferchat.com mit Symbol im Infobereich,
+             Windows-Benachrichtigungen, Zahl auf dem Taskleisten-Symbol, Bildschirm teilen und Updates. */
+          const { app, BrowserWindow, Tray, Menu, nativeImage, Notification, ipcMain, shell, session, desktopCapturer, screen, clipboard } = require('electron');
+          const path = require('path');
+          const fs = require('fs');
+
+          const SITE = 'https://opferchat.com';
+          const SITE_HOSTS = new Set(['opferchat.com', 'www.opferchat.com']);
+          const AUTH_HOSTS = new Set(['opferchat.firebaseapp.com', 'accounts.google.com']);
+          const APP_ID = 'com.opferchat.desktop';
+          const ICON = path.join(__dirname, 'icon.png');
+          const HIDDEN_ARG = '--hidden';
+
+          /* ---------- Texte ---------- */
+          const TX = {
+            de: { open: 'Opferchat öffnen', autostart: 'Mit Windows starten', tray: 'Im Hintergrund weiterlaufen', upd: 'Nach Updates suchen', updNow: 'Neu starten und aktualisieren', quit: 'Beenden',
+              bgTitle: 'Opferchat läuft weiter', bgBody: 'Nachrichten und Anrufe kommen weiter an. Beenden kannst du über das Symbol unten rechts.',
+              updTitle: 'Update bereit', updBody: 'Version {v} wird beim nächsten Start installiert.', noUpd: 'Du hast schon die neueste Version.', updErr: 'Gerade lässt sich nicht nach Updates suchen.',
+              unread: '{n} ungelesen', undo: 'Rückgängig', redo: 'Wiederholen', cut: 'Ausschneiden', copy: 'Kopieren', paste: 'Einfügen', selectAll: 'Alles auswählen',
+              copyLink: 'Link kopieren', openLink: 'Link im Browser öffnen', copyImg: 'Bild kopieren', saveImg: 'Bild speichern unter …', addDict: 'Zum Wörterbuch hinzufügen',
+              pTitle: 'Bildschirm teilen', pHint: 'Wähl aus, was die anderen sehen sollen.', pScreens: 'Bildschirme', pWindows: 'Fenster', pShare: 'Teilen', pCancel: 'Abbrechen', pScreen: 'Bildschirm {n}', pNone: 'Nichts gefunden.',
+              oTitle: 'Keine Verbindung', oText: 'Opferchat braucht Internet. Prüf dein WLAN oder dein Netzwerkkabel.', oRetry: 'Nochmal versuchen', oAuto: 'Wir versuchen es gleich automatisch wieder.' },
+            en: { open: 'Open Opferchat', autostart: 'Start with Windows', tray: 'Keep running in the background', upd: 'Check for updates', updNow: 'Restart and update', quit: 'Quit',
+              bgTitle: 'Opferchat is still running', bgBody: 'Messages and calls still come in. You can quit from the icon in the bottom right.',
+              updTitle: 'Update ready', updBody: 'Version {v} will be installed the next time you start.', noUpd: 'You already have the latest version.', updErr: 'Can’t check for updates right now.',
+              unread: '{n} unread', undo: 'Undo', redo: 'Redo', cut: 'Cut', copy: 'Copy', paste: 'Paste', selectAll: 'Select all',
+              copyLink: 'Copy link', openLink: 'Open link in browser', copyImg: 'Copy image', saveImg: 'Save image as …', addDict: 'Add to dictionary',
+              pTitle: 'Share screen', pHint: 'Choose what the others should see.', pScreens: 'Screens', pWindows: 'Windows', pShare: 'Share', pCancel: 'Cancel', pScreen: 'Screen {n}', pNone: 'Nothing found.',
+              oTitle: 'No connection', oText: 'Opferchat needs the internet. Check your Wi-Fi or network cable.', oRetry: 'Try again', oAuto: 'We’ll try again automatically in a moment.' },
+            es: { open: 'Abrir Opferchat', autostart: 'Iniciar con Windows', tray: 'Seguir en segundo plano', upd: 'Buscar actualizaciones', updNow: 'Reiniciar y actualizar', quit: 'Salir',
+              bgTitle: 'Opferchat sigue abierto', bgBody: 'Los mensajes y llamadas siguen llegando. Puedes salir desde el icono de abajo a la derecha.',
+              updTitle: 'Actualización lista', updBody: 'La versión {v} se instalará la próxima vez que inicies.', noUpd: 'Ya tienes la versión más reciente.', updErr: 'Ahora no se pueden buscar actualizaciones.',
+              unread: '{n} sin leer', undo: 'Deshacer', redo: 'Rehacer', cut: 'Cortar', copy: 'Copiar', paste: 'Pegar', selectAll: 'Seleccionar todo',
+              copyLink: 'Copiar enlace', openLink: 'Abrir enlace en el navegador', copyImg: 'Copiar imagen', saveImg: 'Guardar imagen como …', addDict: 'Añadir al diccionario',
+              pTitle: 'Compartir pantalla', pHint: 'Elige lo que deben ver los demás.', pScreens: 'Pantallas', pWindows: 'Ventanas', pShare: 'Compartir', pCancel: 'Cancelar', pScreen: 'Pantalla {n}', pNone: 'No se encontró nada.',
+              oTitle: 'Sin conexión', oText: 'Opferchat necesita internet. Revisa tu wifi o el cable de red.', oRetry: 'Intentar de nuevo', oAuto: 'Lo volveremos a intentar automáticamente en un momento.' },
+            eo: { open: 'Malfermi Opferchat', autostart: 'Starti kun Windows', tray: 'Daŭre funkcii fone', upd: 'Serĉi ĝisdatigojn', updNow: 'Restarti kaj ĝisdatigi', quit: 'Fini',
+              bgTitle: 'Opferchat daŭre funkcias', bgBody: 'Mesaĝoj kaj vokoj daŭre alvenas. Vi povas fini per la piktogramo malsupre dekstre.',
+              updTitle: 'Ĝisdatigo preta', updBody: 'Versio {v} estos instalita ĉe la sekva starto.', noUpd: 'Vi jam havas la plej novan version.', updErr: 'Nun ne eblas serĉi ĝisdatigojn.',
+              unread: '{n} nelegitaj', undo: 'Malfari', redo: 'Refari', cut: 'Eltondi', copy: 'Kopii', paste: 'Alglui', selectAll: 'Elekti ĉion',
+              copyLink: 'Kopii ligilon', openLink: 'Malfermi ligilon en retumilo', copyImg: 'Kopii bildon', saveImg: 'Konservi bildon kiel …', addDict: 'Aldoni al vortaro',
+              pTitle: 'Kunhavigi ekranon', pHint: 'Elektu, kion la aliaj vidu.', pScreens: 'Ekranoj', pWindows: 'Fenestroj', pShare: 'Kunhavigi', pCancel: 'Nuligi', pScreen: 'Ekrano {n}', pNone: 'Nenio trovita.',
+              oTitle: 'Neniu konekto', oText: 'Opferchat bezonas interreton. Kontrolu vian vifion aŭ retkablon.', oRetry: 'Reprovi', oAuto: 'Ni aŭtomate reprovos post momento.' },
+            ru: { open: 'Открыть Opferchat', autostart: 'Запускать вместе с Windows', tray: 'Работать в фоне', upd: 'Проверить обновления', updNow: 'Перезапустить и обновить', quit: 'Выйти',
+              bgTitle: 'Opferchat продолжает работать', bgBody: 'Сообщения и звонки по-прежнему приходят. Выйти можно через значок справа внизу.',
+              updTitle: 'Обновление готово', updBody: 'Версия {v} установится при следующем запуске.', noUpd: 'У тебя уже последняя версия.', updErr: 'Сейчас не получается проверить обновления.',
+              unread: 'Непрочитанных: {n}', undo: 'Отменить', redo: 'Повторить', cut: 'Вырезать', copy: 'Копировать', paste: 'Вставить', selectAll: 'Выделить всё',
+              copyLink: 'Копировать ссылку', openLink: 'Открыть ссылку в браузере', copyImg: 'Копировать изображение', saveImg: 'Сохранить изображение как …', addDict: 'Добавить в словарь',
+              pTitle: 'Показ экрана', pHint: 'Выбери, что увидят остальные.', pScreens: 'Экраны', pWindows: 'Окна', pShare: 'Показать', pCancel: 'Отмена', pScreen: 'Экран {n}', pNone: 'Ничего не найдено.',
+              oTitle: 'Нет соединения', oText: 'Opferchat нужен интернет. Проверь Wi-Fi или сетевой кабель.', oRetry: 'Попробовать снова', oAuto: 'Скоро попробуем снова автоматически.' }
+          };
+
+          /* ---------- Einstellungen ---------- */
+          const SET_FILE = () => path.join(app.getPath('userData'), 'opferchat-settings.json');
+          const DEF = { tray: true, autostart: true, bounds: null, max: false, zoom: 0, bgHint: false, lang: '', first: true };
+          let S = Object.assign({}, DEF);
+          function loadSettings() {
+            try { S = Object.assign({}, DEF, JSON.parse(fs.readFileSync(SET_FILE(), 'utf8')) || {}); } catch (e) { S = Object.assign({}, DEF); }
+          }
+          let saveT = null;
+          function saveSettings(now) {
+            clearTimeout(saveT);
+            const w = () => { try { fs.mkdirSync(path.dirname(SET_FILE()), { recursive: true }); fs.writeFileSync(SET_FILE(), JSON.stringify(S)); } catch (e) {} };
+            if (now) w(); else saveT = setTimeout(w, 600);
+          }
+          function lang() {
+            const l = String(S.lang || app.getLocale() || 'de').slice(0, 2).toLowerCase();
+            return TX[l] ? l : 'en';
+          }
+          function t(k, o) {
+            let s = (TX[lang()] && TX[lang()][k]) || TX.de[k] || k;
+            if (o) for (const x in o) s = s.split('{' + x + '}').join(String(o[x]));
+            return s;
+          }
+
+          /* ---------- Hilfen ---------- */
+          function hostOf(u) { try { return new URL(u).hostname.toLowerCase(); } catch (e) { return ''; } }
+          function protoOf(u) { try { return new URL(u).protocol; } catch (e) { return ''; } }
+          function isSite(u) { return protoOf(u) === 'https:' && SITE_HOSTS.has(hostOf(u)); }
+          function isAuth(u) { return protoOf(u) === 'https:' && AUTH_HOSTS.has(hostOf(u)); }
+          /* Google-Anmeldung über Weiterleitung im Hauptfenster (falls das kleine Fenster nicht geht) */
+          function isAuthNav(u) { const h = hostOf(u); return protoOf(u) === 'https:' && (AUTH_HOSTS.has(h) || h === 'google.com' || h.endsWith('.google.com')); }
+          function openExt(u) {
+            const p = protoOf(u);
+            if (p === 'https:' || p === 'http:' || p === 'mailto:' || p === 'tel:') shell.openExternal(u).catch(() => {});
+          }
+          function str(v, n) { return String(v == null ? '' : v).slice(0, n); }
+          function fromSite(e) {
+            try {
+              const f = e.senderFrame;
+              if (!win || e.sender !== win.webContents) return false;
+              return !!f && isSite(f.url);
+            } catch (x) { return false; }
+          }
+          const startHidden = () => process.argv.includes(HIDDEN_ARG);
+
+          let win = null, tray = null, quitting = false, retryT = null, updReady = '', AU = null, manualCheck = false;
+          let unread = 0, trayDot = null;
+          const notes = new Map();
+
+          /* ---------- Autostart ---------- */
+          function applyAutostart() {
+            if (!app.isPackaged) return;
+            try { app.setLoginItemSettings({ openAtLogin: !!S.autostart, path: process.execPath, args: [HIDDEN_ARG] }); } catch (e) {}
+          }
+
+          /* ---------- Fenster ---------- */
+          function goodBounds(b) {
+            if (!b || !(b.width > 300) || !(b.height > 300)) return null;
+            try {
+              const d = screen.getDisplayMatching(b).workArea;
+              const ix = Math.max(0, Math.min(b.x + b.width, d.x + d.width) - Math.max(b.x, d.x));
+              const iy = Math.max(0, Math.min(b.y + b.height, d.y + d.height) - Math.max(b.y, d.y));
+              if (ix < 120 || iy < 80) return null;
+            } catch (e) { return null; }
+            return b;
+          }
+          function showWin(focus) {
+            if (!win) return;
+            if (win.isMinimized()) win.restore();
+            if (!win.isVisible()) { if (focus === false) win.showInactive(); else win.show(); }
+            if (focus !== false) win.focus();
+          }
+          function loadSite(u) {
+            clearTimeout(retryT);
+            if (win) win.loadURL(u && isSite(u) ? u : SITE).catch(() => {});
+          }
+          function offline() {
+            if (!win) return;
+            const tx = { title: t('oTitle'), text: t('oText'), retry: t('oRetry'), auto: t('oAuto'), site: SITE };
+            win.loadFile(path.join(__dirname, 'offline.html'), { hash: encodeURIComponent(JSON.stringify(tx)) }).catch(() => {});
+            clearTimeout(retryT);
+            retryT = setTimeout(() => loadSite(), 15000);
+          }
+          function createWindow() {
+            const b = goodBounds(S.bounds) || { width: 1100, height: 760 };
+            win = new BrowserWindow({
+              x: b.x, y: b.y, width: b.width, height: b.height, minWidth: 360, minHeight: 500,
+              show: false, title: 'Opferchat', backgroundColor: '#1d2340', icon: ICON, autoHideMenuBar: true,
+              webPreferences: {
+                preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true,
+                spellcheck: true, backgroundThrottling: false, autoplayPolicy: 'no-user-gesture-required'
+              }
+            });
+            win.removeMenu(); /* kein englisches Datei/Bearbeiten-Menü mit Alt; Kopieren und Einfügen gehen trotzdem */
+            const wc = win.webContents;
+
+            win.once('ready-to-show', () => {
+              if (S.max) win.maximize();
+              if (!startHidden()) win.show();
+            });
+            win.on('focus', () => { try { win.flashFrame(false); } catch (e) {} });
+            const keep = () => {
+              if (!win || win.isMinimized() || win.isFullScreen()) return;
+              S.max = win.isMaximized();
+              if (!S.max) S.bounds = win.getBounds();
+              saveSettings();
+            };
+            win.on('resize', keep); win.on('move', keep);
+            win.on('close', e => {
+              keep(); saveSettings(true);
+              if (quitting || !S.tray) return;
+              e.preventDefault();
+              win.hide();
+              if (!S.bgHint) { S.bgHint = true; saveSettings(true); toast(t('bgTitle'), t('bgBody')); }
+            });
+            win.on('closed', () => { win = null; });
+
+            /* Nur opferchat.com im Fenster. Google-Anmeldung als kleines Fenster, alles andere im Browser. */
+            wc.on('will-navigate', (e, url) => {
+              if (isSite(url) || isAuthNav(url) || url.startsWith('file:')) return;
+              e.preventDefault(); openExt(url);
+            });
+            wc.setWindowOpenHandler(({ url }) => {
+              if (isAuth(url)) return { action: 'allow', overrideBrowserWindowOptions: { width: 520, height: 700, parent: win, autoHideMenuBar: true, backgroundColor: '#ffffff', icon: ICON, webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true } } };
+              if (url.startsWith('blob:') || url === 'about:blank') return { action: 'allow', overrideBrowserWindowOptions: { autoHideMenuBar: true, icon: ICON, webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true } } };
+              openExt(url);
+              return { action: 'deny' };
+            });
+
+            wc.on('did-fail-load', (e, code, desc, url, main) => {
+              if (!main || code === -3) return; /* -3: abgebrochen, z. B. durch eine neue Seite */
+              if (url && url.startsWith('file:')) return;
+              offline();
+            });
+            wc.on('did-finish-load', () => { try { wc.setZoomLevel(S.zoom || 0); } catch (e) {} });
+            wc.on('render-process-gone', () => { setTimeout(() => loadSite(), 1500); });
+            wc.on('page-title-updated', (e, title) => { if (/^(\(\d+\) )?Opferchat/.test(title) || !isSite(wc.getURL())) return; e.preventDefault(); });
+
+            /* Tastenkürzel: neu laden, zoomen, Vollbild, Entwicklertools */
+            wc.on('before-input-event', (e, i) => {
+              if (i.type !== 'keyDown') return;
+              const c = i.control || i.meta, k = String(i.key || '').toLowerCase();
+              let done = true;
+              if (k === 'f5' || (c && k === 'r' && !i.shift)) wc.reload();
+              else if (c && (k === '+' || k === '=' || k === 'add')) zoom(1);
+              else if (c && (k === '-' || k === 'subtract')) zoom(-1);
+              else if (c && k === '0') zoom(0);
+              else if (k === 'f11') win.setFullScreen(!win.isFullScreen());
+              else if (c && i.shift && k === 'i') wc.toggleDevTools();
+              else done = false;
+              if (done) e.preventDefault();
+            });
+            function zoom(d) {
+              S.zoom = d === 0 ? 0 : Math.max(-3, Math.min(4, (S.zoom || 0) + d * 0.5));
+              wc.setZoomLevel(S.zoom); saveSettings();
+            }
+
+            /* Rechtsklick: Kopieren, Einfügen, Rechtschreibung, Links und Bilder */
+            wc.on('context-menu', (e, p) => {
+              const m = [];
+              if (p.misspelledWord) {
+                (p.dictionarySuggestions || []).slice(0, 5).forEach(s => m.push({ label: s, click: () => wc.replaceMisspelling(s) }));
+                m.push({ label: t('addDict'), click: () => wc.session.addWordToSpellCheckerDictionary(p.misspelledWord) });
+                m.push({ type: 'separator' });
+              }
+              if (p.isEditable) {
+                m.push({ label: t('undo'), role: 'undo', enabled: p.editFlags.canUndo }, { label: t('redo'), role: 'redo', enabled: p.editFlags.canRedo }, { type: 'separator' },
+                  { label: t('cut'), role: 'cut', enabled: p.editFlags.canCut }, { label: t('copy'), role: 'copy', enabled: p.editFlags.canCopy },
+                  { label: t('paste'), role: 'paste', enabled: p.editFlags.canPaste }, { label: t('selectAll'), role: 'selectAll' });
+              } else if (p.selectionText && p.selectionText.trim()) {
+                m.push({ label: t('copy'), role: 'copy' });
+              }
+              const lp = protoOf(p.linkURL);
+              if (p.linkURL && (lp === 'https:' || lp === 'http:')) {
+                if (m.length) m.push({ type: 'separator' });
+                if (!isSite(p.linkURL)) m.push({ label: t('openLink'), click: () => openExt(p.linkURL) });
+                m.push({ label: t('copyLink'), click: () => clipboard.writeText(p.linkURL) });
+              }
+              if (p.mediaType === 'image' && p.srcURL) {
+                if (m.length) m.push({ type: 'separator' });
+                m.push({ label: t('copyImg'), click: () => wc.copyImageAt(p.x, p.y) });
+                m.push({ label: t('saveImg'), click: () => wc.downloadURL(p.srcURL) });
+              }
+              if (m.length) Menu.buildFromTemplate(m).popup({ window: win });
+            });
+
+            loadSite();
+          }
+
+          /* ---------- Windows-Benachrichtigungen ---------- */
+          function toast(title, body, tag, click) {
+            if (!Notification.isSupported()) return null;
+            const key = tag || ('t' + Date.now() + Math.random());
+            const old = notes.get(key);
+            if (old) { try { old.close(); } catch (e) {} notes.delete(key); }
+            const n = new Notification({ title: str(title, 150) || 'Opferchat', body: str(body, 400), icon: ICON });
+            n.on('click', () => { showWin(); if (click) click(); });
+            n.on('close', () => { if (notes.get(key) === n) notes.delete(key); });
+            notes.set(key, n);
+            n.show();
+            return n;
+          }
+
+          /* ---------- Zahl auf dem Symbol ---------- */
+          function setBadge(n, overlay, trayImg) {
+            unread = n;
+            if (win) {
+              try {
+                if (n > 0 && overlay) win.setOverlayIcon(nativeImage.createFromDataURL(overlay), t('unread', { n }));
+                else win.setOverlayIcon(null, '');
+              } catch (e) {}
+            }
+            trayDot = n > 0 && trayImg ? nativeImage.createFromDataURL(trayImg) : null;
+            if (tray) {
+              try { tray.setImage(trayDot || trayIcon()); tray.setToolTip(n > 0 ? 'Opferchat · ' + t('unread', { n }) : 'Opferchat'); } catch (e) {}
+            }
+          }
+
+          /* ---------- Infobereich (unten rechts) ---------- */
+          let trayBase = null;
+          function trayIcon() {
+            if (!trayBase) { trayBase = nativeImage.createFromPath(ICON); if (!trayBase.isEmpty()) trayBase = trayBase.resize({ width: 32, height: 32, quality: 'best' }); }
+            return trayBase;
+          }
+          function trayMenu() {
+            return Menu.buildFromTemplate([
+              { label: t('open'), click: () => showWin() },
+              { type: 'separator' },
+              { label: t('autostart'), type: 'checkbox', checked: !!S.autostart, click: m => setSetting('autostart', m.checked) },
+              { label: t('tray'), type: 'checkbox', checked: !!S.tray, click: m => setSetting('tray', m.checked) },
+              updReady ? { label: t('updNow'), click: installUpdate } : { label: t('upd'), enabled: !!AU, click: () => checkUpdate(true) },
+              { type: 'separator' },
+              { label: t('quit'), click: () => { quitting = true; app.quit(); } }
+            ]);
+          }
+          function refreshTray() { if (tray) try { tray.setContextMenu(trayMenu()); } catch (e) {} }
+          function createTray() {
+            tray = new Tray(trayIcon());
+            tray.setToolTip('Opferchat');
+            tray.on('click', () => showWin());
+            tray.on('double-click', () => showWin());
+            refreshTray();
+          }
+          function setSetting(k, v) {
+            if (k === 'autostart') { S.autostart = !!v; applyAutostart(); }
+            else if (k === 'tray') { S.tray = !!v; }
+            else return false;
+            saveSettings(true); refreshTray();
+            return true;
+          }
+
+          /* ---------- Updates ---------- */
+          function checkUpdate(manual) {
+            if (!AU) return Promise.resolve({ ok: false });
+            if (updReady) { if (manual) toast(t('updTitle'), t('updBody', { v: updReady }), 'upd', installUpdate); return Promise.resolve({ ok: true, ready: updReady }); }
+            manualCheck = !!manual;
+            return AU.checkForUpdates().then(r => {
+              const v = r && r.updateInfo && r.updateInfo.version;
+              const newer = !!(v && v !== app.getVersion() && r.isUpdateAvailable !== false);
+              if (manual && !newer) toast('Opferchat ' + app.getVersion(), t('noUpd'), 'upd');
+              return { ok: true, available: newer ? v : '' };
+            }).catch(() => { if (manual) toast('Opferchat', t('updErr'), 'upd'); return { ok: false }; });
+          }
+          function installUpdate() {
+            if (!AU || !updReady) return;
+            quitting = true;
+            setImmediate(() => { try { AU.quitAndInstall(true, true); } catch (e) { app.quit(); } });
+          }
+          function setupUpdates() {
+            if (!app.isPackaged) return;
+            try { AU = require('electron-updater').autoUpdater; } catch (e) { AU = null; return; }
+            AU.autoDownload = true;
+            AU.autoInstallOnAppQuit = true;
+            AU.on('update-downloaded', info => {
+              updReady = String((info && info.version) || 'neu');
+              refreshTray();
+              toast(t('updTitle'), t('updBody', { v: updReady }), 'upd', installUpdate);
+              if (win) win.webContents.send('desk:update', updReady);
+            });
+            AU.on('error', () => {});
+            setTimeout(() => checkUpdate(false), 20000);
+            setInterval(() => checkUpdate(false), 6 * 3600 * 1000);
+          }
+
+          /* ---------- Bildschirm teilen: eigenes Auswahlfenster ---------- */
+          let pickWin = null, pickRes = null, pickList = null;
+          function pickSource() {
+            return new Promise(async res => {
+              if (pickWin) { try { pickWin.focus(); } catch (e) {} return res(null); }
+              let src = [];
+              try { src = await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 320, height: 180 }, fetchWindowIcons: true }); } catch (e) { src = []; }
+              let sn = 0;
+              const own = win ? win.getMediaSourceId() : '';
+              const multi = src.filter(x => x.id.startsWith('screen:')).length > 1;
+              pickList = src.filter(s => s.id !== own).map(s => {
+                const scr = s.id.startsWith('screen:');
+                if (scr) sn++;
+                return { id: s.id, scr, name: scr ? t('pScreen', { n: multi ? sn : '' }).trim() : str(s.name, 80),
+                  thumb: s.thumbnail && !s.thumbnail.isEmpty() ? s.thumbnail.toDataURL() : '', icon: s.appIcon && !s.appIcon.isEmpty() ? s.appIcon.toDataURL() : '' };
+              });
+              const map = new Map(src.map(s => [s.id, s]));
+              pickRes = id => { pickRes = null; pickList = null; const w = pickWin; pickWin = null; if (w && !w.isDestroyed()) w.destroy(); res(id && map.get(id) || null); };
+              pickWin = new BrowserWindow({
+                parent: win || undefined, modal: !!win, width: 760, height: 560, minWidth: 420, minHeight: 360, show: false, title: t('pTitle'),
+                backgroundColor: '#1d2340', icon: ICON, autoHideMenuBar: true,
+                webPreferences: { preload: path.join(__dirname, 'picker_preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true }
+              });
+              pickWin.removeMenu();
+              pickWin.once('ready-to-show', () => { if (pickWin) pickWin.show(); });
+              pickWin.on('closed', () => { if (pickRes) pickRes(null); });
+              pickWin.webContents.on('will-navigate', e => e.preventDefault());
+              pickWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+              pickWin.loadFile(path.join(__dirname, 'picker.html')).catch(() => { if (pickRes) pickRes(null); });
+            });
+          }
+          ipcMain.handle('pick:list', e => {
+            if (!pickWin || e.sender !== pickWin.webContents) return null;
+            return { list: pickList || [], tx: { title: t('pTitle'), hint: t('pHint'), screens: t('pScreens'), windows: t('pWindows'), share: t('pShare'), cancel: t('pCancel'), none: t('pNone') } };
+          });
+          ipcMain.on('pick:done', (e, id) => {
+            if (!pickWin || e.sender !== pickWin.webContents || !pickRes) return;
+            pickRes(typeof id === 'string' ? id : null);
+          });
+
+          /* ---------- Verbindung zur Webseite ---------- */
+          ipcMain.on('desk:notify', (e, o) => {
+            if (!fromSite(e) || !o) return;
+            const tag = str(o.tag, 120);
+            toast(o.title, o.body, tag ? 'm:' + tag : '', () => { if (tag && win) win.webContents.send('desk:open', tag); });
+          });
+          ipcMain.on('desk:ring', (e, o) => {
+            if (!fromSite(e) || !o || !win) return;
+            if (!win.isVisible() || win.isMinimized()) showWin(false);
+            if (!win.isFocused()) try { win.flashFrame(true); } catch (x) {}
+            const tag = str(o.tag, 120);
+            toast(o.title, o.body, 'ring', () => { if (tag && win) win.webContents.send('desk:open', tag); });
+          });
+          ipcMain.on('desk:ringEnd', e => {
+            if (!fromSite(e)) return;
+            try { win.flashFrame(false); } catch (x) {}
+            const n = notes.get('ring'); if (n) { try { n.close(); } catch (x) {} notes.delete('ring'); }
+          });
+          ipcMain.on('desk:badge', (e, o) => {
+            if (!fromSite(e) || !o) return;
+            const n = Math.max(0, Math.min(9999, parseInt(o.n, 10) || 0));
+            const ok = s => typeof s === 'string' && s.startsWith('data:image/png;base64,') && s.length < 200000 ? s : '';
+            setBadge(n, ok(o.overlay), ok(o.tray));
+          });
+          ipcMain.on('desk:show', e => { if (fromSite(e)) showWin(); });
+          ipcMain.on('desk:lang', (e, l) => {
+            if (!fromSite(e)) return;
+            l = str(l, 5).toLowerCase();
+            if (TX[l] && S.lang !== l) { S.lang = l; saveSettings(true); refreshTray(); }
+          });
+          ipcMain.handle('desk:get', e => {
+            if (!fromSite(e)) return null;
+            return { autostart: !!S.autostart, tray: !!S.tray, version: app.getVersion(), update: updReady, canUpdate: !!AU, packaged: app.isPackaged };
+          });
+          ipcMain.handle('desk:set', (e, k, v) => (fromSite(e) ? setSetting(str(k, 20), !!v) : false));
+          ipcMain.handle('desk:update', e => (fromSite(e) ? checkUpdate(false) : null)); /* die Seite zeigt das Ergebnis selbst */
+          ipcMain.on('desk:restart', e => { if (fromSite(e)) installUpdate(); });
+
+          /* ---------- Start ---------- */
+          function main() {
+            app.setAppUserModelId(APP_ID);
+            /* Ohne „Electron“ in der Kennung, sonst lehnt Google die Anmeldung ab */
+            try { app.userAgentFallback = app.userAgentFallback.replace(/\s?Electron\/\S+/i, '').replace(/\s?opferchat-desktop\/\S+/i, '').replace(/\s?Opferchat\/\S+/i, '') + ' OpferchatDesktop/' + app.getVersion(); } catch (e) {}
+
+            if (!app.requestSingleInstanceLock()) { app.quit(); return; }
+            app.on('second-instance', (e, argv) => { if (!argv.includes(HIDDEN_ARG)) showWin(); });
+            app.on('before-quit', () => { quitting = true; saveSettings(true); });
+            app.on('window-all-closed', () => { app.quit(); });
+
+            app.whenReady().then(() => {
+              loadSettings();
+              if (S.first) { S.first = false; saveSettings(true); }
+              applyAutostart(); /* jedes Mal, damit der Pfad nach Updates stimmt */
+
+              const ses = session.defaultSession;
+              const ALLOW = new Set(['media', 'notifications', 'display-capture', 'clipboard-read', 'clipboard-sanitized-write', 'fullscreen', 'pointerLock', 'speaker-selection', 'window-management']);
+              ses.setPermissionRequestHandler((wc, perm, cb, d) => cb(ALLOW.has(perm) && isSite((d && d.requestingUrl) || wc.getURL())));
+              ses.setPermissionCheckHandler((wc, perm, origin) => ALLOW.has(perm) && isSite(origin || (wc && wc.getURL()) || ''));
+              ses.setDisplayMediaRequestHandler((req, cb) => {
+                pickSource().then(s => { if (s) cb({ video: s }); else cb({}); }).catch(() => { try { cb({}); } catch (e) {} });
+              });
+              try { ses.setSpellCheckerLanguages(['de-DE', 'en-US']); } catch (e) {}
+
+              createWindow();
+              createTray();
+              setupUpdates();
+            });
+          }
+          main();
+          EOF
+          cat > preload.js <<'EOF'
+          'use strict';
+          /* Brücke zwischen opferchat.com und dem Windows-Programm. Nur auf opferchat.com verfügbar. */
+          const { contextBridge, ipcRenderer } = require('electron');
+
+          const SITE_OK = location.protocol === 'https:' && (location.hostname === 'opferchat.com' || location.hostname === 'www.opferchat.com');
+          const S = (v, n) => String(v == null ? '' : v).slice(0, n);
+          const subs = { open: new Set(), update: new Set() };
+          const fire = (k, v) => subs[k].forEach(f => { try { f(v); } catch (e) {} });
+          ipcRenderer.on('desk:open', (e, gid) => fire('open', S(gid, 120)));
+          ipcRenderer.on('desk:update', (e, v) => fire('update', S(v, 40)));
+
+          if (SITE_OK) {
+            contextBridge.exposeInMainWorld('ocDesk', {
+              v: 1,
+              platform: S(process.platform, 20),
+              notify: o => ipcRenderer.send('desk:notify', { title: S(o && o.title, 150), body: S(o && o.body, 400), tag: S(o && o.tag, 120) }),
+              ring: o => ipcRenderer.send('desk:ring', { title: S(o && o.title, 150), body: S(o && o.body, 400), tag: S(o && o.tag, 120) }),
+              ringEnd: () => ipcRenderer.send('desk:ringEnd'),
+              show: () => ipcRenderer.send('desk:show'),
+              lang: l => ipcRenderer.send('desk:lang', S(l, 5)),
+              get: () => ipcRenderer.invoke('desk:get'),
+              set: (k, v) => ipcRenderer.invoke('desk:set', S(k, 20), !!v),
+              update: () => ipcRenderer.invoke('desk:update'),
+              restart: () => ipcRenderer.send('desk:restart'),
+              on: (k, f) => { if (subs[k] && typeof f === 'function') subs[k].add(f); }
+            });
+
+            /* Zahl auf dem Taskleisten-Symbol und Punkt im Infobereich, aus dem Seitentitel „(3) Opferchat“ */
+            let last = -1, base = null, baseTried = false;
+            const loadBase = () => new Promise(res => {
+              if (base || baseTried) return res(base);
+              baseTried = true;
+              const i = new Image();
+              i.onload = () => { base = i; res(i); };
+              i.onerror = () => res(null);
+              i.src = '/icon-192.png';
+            });
+            const overlay = n => {
+              const c = document.createElement('canvas'); c.width = c.height = 32;
+              const x = c.getContext('2d');
+              x.fillStyle = '#e5484d'; x.beginPath(); x.arc(16, 16, 15, 0, Math.PI * 2); x.fill();
+              x.lineWidth = 2; x.strokeStyle = '#ffffff'; x.stroke();
+              const s = n > 99 ? '99+' : String(n);
+              x.fillStyle = '#ffffff'; x.textAlign = 'center'; x.textBaseline = 'middle';
+              x.font = 'bold ' + (s.length > 2 ? 12 : s.length > 1 ? 16 : 19) + 'px "Segoe UI", Arial, sans-serif';
+              x.fillText(s, 16, 17);
+              return c.toDataURL('image/png');
+            };
+            const trayImg = img => {
+              if (!img) return '';
+              const c = document.createElement('canvas'); c.width = c.height = 32;
+              const x = c.getContext('2d');
+              try { x.drawImage(img, 0, 0, 32, 32); } catch (e) { return ''; }
+              x.fillStyle = '#e5484d'; x.beginPath(); x.arc(24, 8, 7.5, 0, Math.PI * 2); x.fill();
+              x.lineWidth = 1.5; x.strokeStyle = '#ffffff'; x.stroke();
+              try { return c.toDataURL('image/png'); } catch (e) { return ''; }
+            };
+            const check = async () => {
+              const m = /^\((\d+)\)/.exec(document.title || '');
+              const n = m ? Math.min(9999, +m[1]) : 0;
+              if (n === last) return;
+              last = n;
+              if (!n) { ipcRenderer.send('desk:badge', { n: 0 }); return; }
+              const img = await loadBase();
+              if (n !== last) return;
+              ipcRenderer.send('desk:badge', { n, overlay: overlay(n), tray: trayImg(img) });
+            };
+            const watch = () => {
+              check();
+              try { new MutationObserver(check).observe(document.head || document.documentElement, { subtree: true, childList: true, characterData: true }); } catch (e) {}
+              setInterval(check, 5000);
+            };
+            if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', watch); else watch();
+          }
+          EOF
+          cat > picker_preload.js <<'EOF'
+          'use strict';
+          const { contextBridge, ipcRenderer } = require('electron');
+          contextBridge.exposeInMainWorld('pick', {
+            list: () => ipcRenderer.invoke('pick:list'),
+            done: id => ipcRenderer.send('pick:done', typeof id === 'string' ? id : null)
+          });
+          EOF
+          cat > picker.html <<'EOF'
+          <!doctype html>
+          <html lang="de">
+          <head>
+          <meta charset="utf-8">
+          <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+          <title>Bildschirm teilen</title>
+          <style>
+          *{box-sizing:border-box}
+          html,body{margin:0;height:100%}
+          body{background:#1d2340;color:#fff;font:15px "Segoe UI",system-ui,sans-serif;display:flex;flex-direction:column}
+          header{padding:18px 22px 6px}
+          h1{font-size:19px;margin:0 0 4px}
+          p{margin:0;color:#c7cbe0;font-size:13.5px}
+          .tabs{display:flex;gap:8px;padding:12px 22px 8px}
+          .tabs button{border:0;border-radius:999px;padding:8px 16px;background:#2b3260;color:#fff;font:inherit;font-weight:600;cursor:pointer}
+          .tabs button.on{background:#ffe14d;color:#1d2340}
+          main{flex:1;overflow:auto;padding:8px 22px 14px;display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:14px;align-content:start}
+          .it{border:2px solid transparent;border-radius:14px;background:#262d57;padding:8px;cursor:pointer;text-align:left;color:#fff;font:inherit}
+          .it:hover{background:#2f3768}
+          .it.on{border-color:#ffe14d}
+          .it:focus-visible{outline:2px solid #fff;outline-offset:2px}
+          .th{width:100%;aspect-ratio:16/9;border-radius:9px;background:#11152b center/contain no-repeat;display:block}
+          .nm{display:flex;align-items:center;gap:7px;margin-top:7px;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+          .nm img{width:18px;height:18px;flex:none}
+          .nm span{overflow:hidden;text-overflow:ellipsis}
+          .none{grid-column:1/-1;color:#c7cbe0;padding:30px 0;text-align:center}
+          footer{display:flex;justify-content:flex-end;gap:10px;padding:12px 22px 18px;border-top:1px solid #2b3260}
+          footer button{border:0;border-radius:14px;padding:11px 22px;font:inherit;font-weight:700;cursor:pointer}
+          #ok{background:#ffe14d;color:#1d2340}
+          #ok:disabled{opacity:.45;cursor:default}
+          #no{background:#2b3260;color:#fff}
+          </style>
+          </head>
+          <body>
+          <header><h1 id="t">Bildschirm teilen</h1><p id="hint"></p></header>
+          <div class="tabs"><button type="button" id="ts" class="on"></button><button type="button" id="tw"></button></div>
+          <main id="grid" role="listbox"></main>
+          <footer><button type="button" id="no"></button><button type="button" id="ok" disabled></button></footer>
+          <script>
+          (async () => {
+            const $ = id => document.getElementById(id);
+            let data = null;
+            try { data = await window.pick.list(); } catch (e) {}
+            if (!data) { window.pick.done(null); return; }
+            const tx = data.tx || {};
+            document.title = tx.title || document.title;
+            $('t').textContent = tx.title || ''; $('hint').textContent = tx.hint || '';
+            $('ts').textContent = tx.screens || ''; $('tw').textContent = tx.windows || '';
+            $('ok').textContent = tx.share || 'OK'; $('no').textContent = tx.cancel || '';
+            let tab = 'scr', sel = null;
+            const draw = () => {
+              $('ts').classList.toggle('on', tab === 'scr'); $('tw').classList.toggle('on', tab === 'win');
+              const g = $('grid'); g.textContent = '';
+              const items = (data.list || []).filter(s => (tab === 'scr') === !!s.scr);
+              if (!items.length) { const d = document.createElement('div'); d.className = 'none'; d.textContent = tx.none || ''; g.append(d); }
+              items.forEach(s => {
+                const b = document.createElement('button'); b.type = 'button'; b.className = 'it' + (sel === s.id ? ' on' : ''); b.setAttribute('role', 'option');
+                const th = document.createElement('span'); th.className = 'th'; if (s.thumb && /^data:image\//.test(s.thumb)) th.style.backgroundImage = 'url("' + s.thumb + '")';
+                const nm = document.createElement('div'); nm.className = 'nm';
+                if (s.icon && /^data:image\//.test(s.icon)) { const i = document.createElement('img'); i.src = s.icon; i.alt = ''; nm.append(i); }
+                const sp = document.createElement('span'); sp.textContent = s.name || ''; nm.append(sp);
+                b.append(th, nm);
+                b.onclick = () => { sel = s.id; $('ok').disabled = false; draw(); };
+                b.ondblclick = () => window.pick.done(s.id);
+                g.append(b);
+              });
+            };
+            $('ts').onclick = () => { tab = 'scr'; draw(); };
+            $('tw').onclick = () => { tab = 'win'; draw(); };
+            $('ok').onclick = () => { if (sel) window.pick.done(sel); };
+            $('no').onclick = () => window.pick.done(null);
+            document.addEventListener('keydown', e => { if (e.key === 'Escape') window.pick.done(null); if (e.key === 'Enter' && sel) window.pick.done(sel); });
+            const scr = (data.list || []).filter(s => s.scr);
+            if (scr.length === 1) { sel = scr[0].id; $('ok').disabled = false; }
+            draw();
+            setTimeout(() => { try { $('ok').disabled ? $('no').focus() : $('ok').focus(); } catch (e) {} }, 50);
+          })();
+          </script>
+          </body>
+          </html>
+          EOF
+          cat > offline.html <<'EOF'
+          <!doctype html>
+          <html lang="de">
+          <head>
+          <meta charset="utf-8">
+          <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+          <title>Opferchat</title>
+          <style>
+          html,body{margin:0;height:100%}
+          body{display:grid;place-items:center;background:#1d2340;color:#fff;font:16px "Segoe UI",system-ui,sans-serif;text-align:center}
+          h2{margin:0 0 10px}
+          p{margin:0 auto;max-width:420px;color:#d5d8ea;line-height:1.45}
+          small{display:block;margin-top:14px;color:#9aa0c3}
+          button{margin-top:20px;padding:12px 24px;border:0;border-radius:14px;background:#ffe14d;color:#1d2340;font:inherit;font-weight:700;cursor:pointer}
+          </style>
+          </head>
+          <body>
+          <div><h2 id="t">Keine Verbindung</h2><p id="x">Opferchat braucht Internet.</p><button type="button" id="b">Nochmal versuchen</button><small id="a"></small></div>
+          <script>
+          let tx = {};
+          try { tx = JSON.parse(decodeURIComponent(location.hash.slice(1))) || {}; } catch (e) {}
+          const set = (id, v) => { if (v) document.getElementById(id).textContent = v; };
+          set('t', tx.title); set('x', tx.text); set('b', tx.retry); set('a', tx.auto);
+          const site = /^https:\/\/opferchat\.com/.test(tx.site || '') ? tx.site : 'https://opferchat.com';
+          document.getElementById('b').onclick = () => { location.href = site; };
+          window.addEventListener('online', () => { location.href = site; });
+          </script>
+          </body>
+          </html>
+          EOF
+          cat > package.json <<'EOF'
+          {
+            "name": "opferchat-desktop",
+            "productName": "Opferchat",
+            "version": "1.0.0",
+            "description": "Opferchat für Windows",
+            "author": "Opferchat",
+            "homepage": "https://opferchat.com",
+            "main": "main.js",
+            "private": true,
+            "build": {
+              "appId": "com.opferchat.desktop",
+              "productName": "Opferchat",
+              "copyright": "Opferchat",
+              "directories": { "output": "dist", "buildResources": "build" },
+              "files": ["main.js", "preload.js", "picker_preload.js", "picker.html", "offline.html", "icon.png"],
+              "win": { "target": [{ "target": "nsis", "arch": ["x64"] }], "icon": "build/icon.png", "artifactName": "Opferchat-Setup.${ext}" },
+              "nsis": { "oneClick": true, "perMachine": false, "createDesktopShortcut": true, "createStartMenuShortcut": true, "shortcutName": "Opferchat",
+                "runAfterFinish": true, "deleteAppDataOnUninstall": false, "include": "build/installer.nsh", "artifactName": "Opferchat-Setup.${ext}" },
+              "publish": [{ "provider": "generic", "url": "https://github.com/BiccBouvier/Opferchat-App/releases/download/windows" }]
+            }
+          }
+          EOF
+          cat > build/installer.nsh <<'EOF'
+          !macro customUnInstall
+            ${ifNot} ${isUpdated}
+              DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "com.opferchat.desktop"
+            ${endIf}
+          !macroend
+          EOF
+          if [ ! -f ../icon.png ]; then echo "::error::icon.png fehlt im Repository"; exit 1; fi
+          cp ../icon.png icon.png
+          cp ../icon.png build/icon.png
+          npm pkg set version=1.0.${{ github.run_number }}
+          node --check main.js
+          node --check preload.js
+      - name: Installer bauen
+        run: |
+          cd desk
+          build() {
+            rm -rf dist node_modules package-lock.json
+            npm install --no-audit --no-fund --save-dev "electron@$1" "electron-builder@$2" || return 1
+            npm install --no-audit --no-fund --save "electron-updater@$3" || return 1
+            npx electron-builder --win nsis --x64 --publish never
+          }
+          LEVEL=""
+          if build latest latest latest; then LEVEL="voll"; fi
+          if [ -z "$LEVEL" ]; then
+            echo "::warning::Bauen mit allem hat nicht geklappt. Nächster Versuch ohne das Aufräumen beim Deinstallieren."
+            npm pkg delete build.nsis.include
+            if build latest latest latest; then LEVEL="ohne Aufräumen beim Deinstallieren"; fi
+          fi
+          if [ -z "$LEVEL" ]; then
+            echo "::warning::Letzter Versuch mit älteren, bewährten Versionen."
+            if build 33 25 6; then LEVEL="ältere Electron-Version"; fi
+          fi
+          if [ -z "$LEVEL" ]; then echo "::error::Die Windows-App ließ sich nicht bauen."; exit 1; fi
+          ls -la dist
+          test -f dist/Opferchat-Setup.exe
+          test -f dist/latest.yml
+          EV=$(node -p "require('./node_modules/electron/package.json').version")
+          {
+            echo "Windows-App für Opferchat, Version 1.0.${{ github.run_number }}."
+            echo
+            echo "**Opferchat-Setup.exe** herunterladen und öffnen. Die App installiert sich, startet und kommt ins Startmenü und auf den Desktop."
+            echo
+            echo "Windows zeigt beim ersten Mal vielleicht „Der Computer wurde durch Windows geschützt“. Dann auf „Weitere Informationen“ und „Trotzdem ausführen“ klicken. Das kommt, weil das Programm neu und nicht signiert ist."
+            echo
+            echo "Updates kommen danach von selbst."
+            echo
+            echo "Umfang: $LEVEL (Electron $EV)"
+          } > ../release_body.md
+          cat ../release_body.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: windows
+          name: Opferchat für Windows
+          body_path: release_body.md
+          files: |
+            desk/dist/Opferchat-Setup.exe
+            desk/dist/Opferchat-Setup.exe.blockmap
+            desk/dist/latest.yml
+          make_latest: false
+          overwrite_files: true
