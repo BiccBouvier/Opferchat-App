@@ -236,7 +236,7 @@ jobs:
           // ---------- Konto endgültig löschen: vom Owner oder nach 6 Monaten ohne Besuch ----------
           const USERNODES = ['users', 'pp', 'me', 'blocks', 'avatars', 'roles', 'rqon', 'adv', 'egg', 'redeem', 'bans', 'uchats', 'push', 'rl', 'mystk', 'ufol', 'cr', 'txl', 'txs', 'gb', 'inv', 'wh', 'whm', 'to',
             'st', 'stm', 'stl', 'stw', 'iv', 'ivc', 'ivn', 'ivs', 'frl', 'snk', 'snkr', 'fvd', 'fmut', 'ring', 'priv', 'tx', 'blockedby'];
-          const MEDIA = ['imgs', 'auds', 'vids', 'files', 'stks'];
+          const MEDIA = ['imgs', 'auds', 'vids', 'files', 'fbig', 'stks'];
           const FDEL = ['fm', 'fimg', 'fvid', 'fv', 'fpd', 'fc', 'fcv', 'fcd', 'frp', 'frc'];
           const qv = v => encodeURIComponent(JSON.stringify(v));
           const okKey = k => typeof k === 'string' && k.length > 0 && k.length <= 120 && !/[.#$\[\]\/]/.test(k);
