@@ -48,6 +48,7 @@ jobs:
           crons = ["*/30 * * * *"]
           EOF
           cat > worker.js <<'EOF'
+          import { EK } from './ek_data.js';
           // Opferchat Push: verschickt Push-Benachrichtigungen an die Android-App (Firebase Cloud Messaging), setzt Passwörter neu (auch „Passwort vergessen“ per E-Mail),
           // liefert TURN-Zugangsdaten für Anrufe, löscht Konten endgültig (Owner) und räumt Konten auf, die 6 Monate nicht benutzt wurden
           const enc = new TextEncoder(), dec = new TextDecoder();
@@ -356,12 +357,41 @@ jobs:
             return TC;
           }
 
-          const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type, Authorization' };
+          const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type, Authorization' };
+          /* ---------- Emoji-Mischungen (Emoji Kitchen): Liste kommt beim Bauen aus ek_data.js ---------- */
+          const EKN = c => String(c || '').toLowerCase().split('-').filter(x => x && x !== 'fe0f').join('-');
+          const EKU = c => c.split('-').map(x => 'u' + x).join('-');
+          const EKIX = new Map();
+          if (EK) EK.E.forEach((c, i) => { EKIX.set(c, i); EKIX.set(EKN(c), i) });
+          function ekList(i) {
+            const b = atob(EK.G[i] || ''), out = [];
+            for (let k = 0; k + 3 < b.length; k += 4) {
+              const r = b.charCodeAt(k) | (b.charCodeAt(k + 1) << 8), d = b.charCodeAt(k + 2), left = b.charCodeAt(k + 3) === 1;
+              const l = left ? i : r, rr = left ? r : i;
+              const path = d === 255 ? (EK.X[l + ',' + rr] || EK.X[rr + ',' + l] || '') : EK.D[d] + '/' + EKU(EK.E[l]) + '/' + EKU(EK.E[l]) + '_' + EKU(EK.E[rr]) + '.png';
+              if (path) out.push([EK.E[r], path]);
+            }
+            return out;
+          }
+          function ekIdx(c) { c = String(c || '').toLowerCase(); return EKIX.has(c) ? EKIX.get(c) : EKIX.has(EKN(c)) ? EKIX.get(EKN(c)) : -1 }
+          function ek(url) {
+            const H = { ...CORS, 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=86400' };
+            if (!EK) return new Response(JSON.stringify({ off: 1 }), { headers: { ...H, 'Cache-Control': 'public, max-age=600' } });
+            const q = url.searchParams;
+            if (q.has('list')) return new Response(JSON.stringify({ e: EK.E.filter((c, i) => EK.G[i]) }), { headers: H });
+            if (q.has('e')) { const i = ekIdx(q.get('e')); return new Response(JSON.stringify({ m: i < 0 ? [] : ekList(i) }), { headers: H }) }
+            const a = ekIdx(q.get('a')), b = ekIdx(q.get('b'));
+            let u = '';
+            if (a >= 0 && b >= 0) { const bc = EK.E[b]; const f = ekList(a).find(x => x[0] === bc); if (f) u = f[1] }
+            return new Response(JSON.stringify({ u }), { headers: H });
+          }
+
           export default {
             async scheduled(ev, env, ctx) { ctx.waitUntil(cron(env).then(r => console.log('cron', JSON.stringify(r))).catch(e => console.log('cron Fehler', String(e)))) },
             async fetch(req, env) {
               if (req.method === 'OPTIONS') return new Response(null, { headers: CORS });
               const url = new URL(req.url);
+              if (req.method === 'GET' && url.pathname === '/ek') { try { return ek(url) } catch (e) { return new Response('{"u":""}', { headers: { ...CORS, 'Content-Type': 'application/json' } }) } }
               if (req.method === 'GET') return new Response('Opferchat Push läuft', { headers: CORS });
               if (!['/notify', '/pw', '/turn', '/purge', '/pwreset'].includes(url.pathname) || req.method !== 'POST') return new Response('nicht gefunden', { status: 404, headers: CORS });
               let tok, uid;
@@ -371,11 +401,67 @@ jobs:
             }
           };
           EOF
+      - name: Emoji-Mischungen laden
+        run: |
+          cd push
+          cat > ek_build.mjs <<'EOF'
+          // Baut ek_data.js aus metadata.json (Emoji Kitchen, Liste von github.com/xsalazar/emoji-kitchen-backend).
+          // Kompakt: E = Emoji-Codepoints (Gboard-Reihenfolge), D = Datumsangaben, G[i] = Partner von E[i] als Base64
+          // (je 4 Byte: Partner-Index 16 Bit, Datums-Index 8 Bit (255 = Ausnahme in X), 1 = dieses Emoji steht links), X = Ausnahmen.
+          import fs from 'fs';
+          const P = 'https://www.gstatic.com/android/keyboard/emojikitchen/';
+          const U = c => c.split('-').map(x => 'u' + x).join('-');
+          let out = 'export const EK = null;\n';
+          try {
+            const m = JSON.parse(fs.readFileSync('metadata.json', 'utf8'));
+            const data = m.data || {};
+            const cps = Object.keys(data).sort((a, b) => (data[a].gBoardOrder ?? 1e9) - (data[b].gBoardOrder ?? 1e9));
+            const idx = new Map(cps.map((c, i) => [c, i]));
+            const dates = [], di = new Map(), part = cps.map(() => new Map()), X = {};
+            let n = 0, exc = 0;
+            for (const a of cps) {
+              const comb = data[a].combinations || {};
+              for (const b of Object.keys(comb)) {
+                const arr = comb[b] || []; const c = arr.find(x => x.isLatest) || arr[arr.length - 1];
+                if (!c || typeof c.gStaticUrl !== 'string' || !c.gStaticUrl.startsWith(P)) continue;
+                const L = c.leftEmojiCodepoint, R = c.rightEmojiCodepoint;
+                if (!idx.has(L) || !idx.has(R)) continue;
+                const li = idx.get(L), ri = idx.get(R);
+                if (part[li].has(ri)) continue;
+                const d = String(c.date || '');
+                const exp = P + d + '/' + U(L) + '/' + U(L) + '_' + U(R) + '.png';
+                let dx;
+                if (c.gStaticUrl === exp && d) { if (!di.has(d)) { di.set(d, dates.length); dates.push(d) } dx = di.get(d) }
+                else { dx = 255; X[li + ',' + ri] = c.gStaticUrl.slice(P.length); exc++ }
+                if (dates.length > 254) throw new Error('zu viele Datumsangaben');
+                part[li].set(ri, [dx, 1]); if (li !== ri) part[ri].set(li, [dx, 0]); n++;
+              }
+            }
+            const G = part.map(mp => {
+              const ks = [...mp.keys()].sort((x, y) => x - y), b = Buffer.alloc(ks.length * 4);
+              ks.forEach((r, k) => { const [d, s] = mp.get(r); b.writeUInt16LE(r, k * 4); b.writeUInt8(d, k * 4 + 2); b.writeUInt8(s, k * 4 + 3) });
+              return b.toString('base64');
+            });
+            const EK = { E: cps, D: dates, G, X, n };
+            out = 'export const EK = ' + JSON.stringify(EK) + ';\n';
+            console.log('Emoji-Mischungen:', n, 'Emojis:', cps.length, 'Datumsangaben:', dates.length, 'Ausnahmen:', exc, 'Größe:', Math.round(out.length / 1024), 'KB');
+            if (out.length > 2600000) { console.log('::warning::Emoji-Mischungen zu groß für Cloudflare, werden weggelassen'); out = 'export const EK = null;\n' }
+          } catch (e) { console.log('::warning::Emoji-Mischungen nicht geladen: ' + e.message) }
+          fs.writeFileSync('ek_data.js', out);
+          EOF
+          curl -sSL --compressed --retry 3 --max-time 240 https://raw.githubusercontent.com/xsalazar/emoji-kitchen-backend/main/app/metadata.json -o metadata.json || echo "::warning::Liste der Emoji-Mischungen nicht geladen"
+          node ek_build.mjs
+          ls -la ek_data.js
       - name: Zu Cloudflare hochladen
         run: |
           cd push
           ID="$CLOUDFLARE_ACCOUNT_ID";API="https://api.cloudflare.com/client/v4/accounts/$ID/workers"
           npx --yes wrangler@4 deploy 2>&1 | tee deploy.log || true
+          if grep -qiE "exceed|too large|script size|size limit" deploy.log; then
+            echo "::warning::Paket zu groß, lade ohne Emoji-Mischungen hoch"
+            echo "export const EK = null;" > ek_data.js
+            npx --yes wrangler@4 deploy 2>&1 | tee deploy.log || true
+          fi
           URL=$(grep -o 'https://[a-zA-Z0-9.-]*workers\.dev' deploy.log | head -1 || true)
           if [ -z "$URL" ]; then
             echo "Keine Adresse im Log, warte kurz und schalte workers.dev selbst ein"
