@@ -15,6 +15,10 @@ jobs:
       TURN_KEY_TOKEN: ${{ secrets.TURN_KEY_TOKEN }}
       SP_ID: ${{ secrets.SPOTIFY_ID }}
       SP_SECRET: ${{ secrets.SPOTIFY_SECRET }}
+      TG_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+      DC_TOKEN: ${{ secrets.DISCORD_TOKEN }}
+      DC_APP: ${{ secrets.DISCORD_APP_ID }}
+      DC_KEY: ${{ secrets.DISCORD_PUBLIC_KEY }}
       DB_URL: https://opferchat-default-rtdb.europe-west1.firebasedatabase.app
     steps:
       - uses: actions/setup-node@v4
@@ -47,11 +51,12 @@ jobs:
           DB_URL = "https://opferchat-default-rtdb.europe-west1.firebasedatabase.app"
           PROJECT_ID = "opferchat"
           [triggers]
-          crons = ["*/30 * * * *"]
+          crons = ["* * * * *"]
           EOF
           cat > worker.js <<'EOF'
           import { EK } from './ek_data.js';
           // Opferchat Push: verschickt Push-Benachrichtigungen an die Android-App (Firebase Cloud Messaging), setzt Passwörter neu (auch „Passwort vergessen“ per E-Mail),
+          // verbindet Gruppen mit Telegram und Discord (Brücke, /br/…),
           // liefert TURN-Zugangsdaten für Anrufe, löscht Konten endgültig (Owner) und räumt Konten auf, die 6 Monate nicht benutzt wurden
           const enc = new TextEncoder(), dec = new TextDecoder();
           let AT = null, ATX = 0, JW = null, JWX = 0;
@@ -441,13 +446,367 @@ jobs:
             if (cache && ctx) ctx.waitUntil(cache.put(key, res.clone()));
             return res;
           }
+          /* ---------- Brücke zu Telegram und Discord ----------
+             Eine Opferchat-Gruppe wird von ihrem Admin mit einer Telegram-Gruppe und/oder einem Discord-Kanal verbunden (Code aus der App).
+             Telegram → Opferchat: Webhook /br/tg (sofort). Discord → Opferchat: Abruf jede Minute (Zeitplan) und alle paar Sekunden, solange jemand den Chat offen hat (/br/poll).
+             Opferchat → beide: nach dem Senden schickt die App die Nachricht (und Foto/Video/Sprachnachricht/Datei) an /br/out.
+             Fotos, Videos usw. von Telegram/Discord werden nicht in Firebase kopiert: die App holt sie über /br/f (nur für Mitglieder).
+             Daten: bridges/<gid> (für Mitglieder lesbar: Name, wer, wann), brsec/<gid> (nur Server: Chat-IDs, Webhook), brtg/<chat>, brdc/<kanal>, brcode/<code>, brd/<gid>/<mid> (schon weitergeleitet). */
+          const BRH = { ...CORS, 'Content-Type': 'application/json' };
+          const brJ = (o, s) => new Response(JSON.stringify(o), { status: s || 200, headers: BRH });
+          const brKey = k => typeof k === 'string' && /^[A-Za-z0-9_-]{1,120}$/.test(k);
+          const brEsc = s => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+          const TGMAX = 50e6, DCMAX = 10e6;
+          async function tg(env, m, body) {
+            const r = await fetch('https://api.telegram.org/bot' + env.TG_TOKEN + '/' + m, body instanceof FormData ? { method: 'POST', body } : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+            const j = await r.json().catch(() => ({ ok: false }));
+            if (!j.ok) console.log('tg', m, r.status, JSON.stringify(j).slice(0, 200));
+            return j;
+          }
+          async function dc(env, path, o = {}) {
+            const h = { Authorization: 'Bot ' + env.DC_TOKEN }; if (!o.form) h['Content-Type'] = 'application/json';
+            const r = await fetch('https://discord.com/api/v10' + path, { method: o.m || 'GET', headers: h, body: o.form || (o.b !== undefined ? JSON.stringify(o.b) : undefined) });
+            if (!r.ok) { console.log('dc', o.m || 'GET', path.replace(/\/webhooks\/(\d+)\/[^/?]+/, '/webhooks/$1/…'), r.status, (await r.text()).slice(0, 200)); return { _s: r.status } }
+            return r.status === 204 ? {} : r.json();
+          }
+          let TGME = null;
+          async function brInfo(env) {
+            const o = { tg: null, dc: null };
+            if (env.TG_TOKEN) { if (!TGME) { const j = await tg(env, 'getMe'); TGME = j.ok ? j.result.username : null } o.tg = TGME }
+            if (env.DC_TOKEN && env.DC_APP) o.dc = String(env.DC_APP);
+            return o;
+          }
+          async function brTgSecret(env) { const d = await crypto.subtle.digest('SHA-256', enc.encode(String(env.TG_TOKEN || ''))); return [...new Uint8Array(d)].map(x => x.toString(16).padStart(2, '0')).join('').slice(0, 48) }
+          /* Firebase-Schlüssel wie push(): zeitlich sortiert, damit neue Nachrichten hinten stehen */
+          let PIDT = 0, PIDR = [];
+          function pushId() {
+            const C = '-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz'; let now = Date.now(); const same = now === PIDT; PIDT = now;
+            let t = ''; for (let i = 0; i < 8; i++) { t = C.charAt(now % 64) + t; now = Math.floor(now / 64) }
+            if (!same) PIDR = [...crypto.getRandomValues(new Uint8Array(12))].map(x => x % 64); else { let i = 11; while (i >= 0 && PIDR[i] === 63) { PIDR[i] = 0; i-- } if (i >= 0) PIDR[i]++ }
+            return t + PIDR.map(x => C.charAt(x)).join('');
+          }
+          async function brGroupAdmin(env, gid, uid) {
+            const g = await db(env, 'groups/' + gid);
+            if (!g || g.dm) return null;
+            if (g.owner === uid || (g.adm && g.adm[uid] && g.members && g.members[uid])) return g;
+            if ((await db(env, 'roles/' + uid + '/own')) === true) return g;
+            return null;
+          }
+          const brMember = async (env, gid, uid) => !!(await db(env, 'groups/' + gid + '/members/' + uid));
+          /* Verbinden: Code für Telegram oder Discord (15 Minuten gültig) */
+          async function brCode(env, uid, b) {
+            const gid = String(b.gid || ''), p = b.p === 'dc' ? 'dc' : 'tg';
+            if (!brKey(gid) || gid === 'allgemein' || gid === 'updates') return { e: 'gid' };
+            if ((p === 'tg' && !env.TG_TOKEN) || (p === 'dc' && !(env.DC_TOKEN && env.DC_APP && env.DC_KEY))) return { e: 'off' };
+            if (!(await brGroupAdmin(env, gid, uid))) return { e: 'adm' };
+            const A = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789', code = [...crypto.getRandomValues(new Uint8Array(8))].map(x => A[x % A.length]).join('');
+            await db(env, 'brcode/' + code, { m: 'PUT', b: { gid, p, by: uid, ts: Date.now() } });
+            return { code, info: await brInfo(env) };
+          }
+          async function brTakeCode(env, code, p) {
+            code = String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+            if (code.length !== 8) return null;
+            const c = await db(env, 'brcode/' + code);
+            if (!c || c.p !== p || Date.now() - (c.ts || 0) > 15 * 60e3 || !brKey(c.gid)) return null;
+            await db(env, 'brcode/' + code, { m: 'DELETE' });
+            const g = await db(env, 'groups/' + c.gid);
+            return g && !g.dm ? { ...c, g } : null;
+          }
+          /* Kurze Systemnachricht im Opferchat-Chat */
+          async function brSys(env, gid, bs, t) {
+            await db(env, 'chatmsgs/' + gid + '/' + pushId(), { m: 'PUT', b: { gid, uid: 'br', bs, bn: bs === 'tg' ? 'Telegram' : 'Discord', bx: 1, t: String(t).slice(0, 300), ts: Date.now() } });
+          }
+          async function brUnlink(env, gid, p, why) {
+            const sec = (await db(env, 'brsec/' + gid + '/' + p)) || {};
+            const o = { ['bridges/' + gid + '/' + p]: null, ['brsec/' + gid + '/' + p]: null };
+            if (p === 'tg' && sec.chat) { const m = await db(env, 'brtg/' + sec.chat); if (m === gid) o['brtg/' + sec.chat] = null }
+            if (p === 'dc' && sec.ch) { const m = await db(env, 'brdc/' + sec.ch); if (m === gid) o['brdc/' + sec.ch] = null }
+            await db(env, '', { m: 'PATCH', b: o });
+            if (p === 'dc' && sec.wid && why !== 'gone') await dc(env, '/webhooks/' + sec.wid, { m: 'DELETE' });
+            if (p === 'tg' && sec.chat && why !== 'gone') await tg(env, 'sendMessage', { chat_id: sec.chat, text: 'Die Verbindung zu Opferchat wurde getrennt.' });
+            try { await brSys(env, gid, p, (p === 'tg' ? 'Telegram' : 'Discord') + ': Verbindung getrennt') } catch (e) { }
+            return { ok: 1 };
+          }
+          async function brUnlinkReq(env, uid, b) {
+            const gid = String(b.gid || ''), p = b.p === 'dc' ? 'dc' : 'tg';
+            if (!brKey(gid)) return { e: 'gid' };
+            if (!(await brGroupAdmin(env, gid, uid))) return { e: 'adm' };
+            return brUnlink(env, gid, p, 'user');
+          }
+          async function brLink(env, gid, p, pub, sec, mapKey, by) {
+            const old = (await db(env, 'brsec/' + gid + '/' + p)) || {};
+            const o = { ['bridges/' + gid + '/' + p]: { ...pub, by, ts: Date.now() }, ['brsec/' + gid + '/' + p]: sec, [(p === 'tg' ? 'brtg/' : 'brdc/') + mapKey]: gid };
+            if (p === 'tg' && old.chat && String(old.chat) !== String(sec.chat)) o['brtg/' + old.chat] = null;
+            if (p === 'dc' && old.ch && old.ch !== sec.ch) { o['brdc/' + old.ch] = null; if (old.wid) await dc(env, '/webhooks/' + old.wid, { m: 'DELETE' }) }
+            await db(env, '', { m: 'PATCH', b: o });
+          }
+          /* Push an die Mitglieder, wenn von außen etwas kommt */
+          async function brPush(env, gid, g, who, txt) {
+            try { const mem = Object.keys(g.members || {}); if (!mem.length) return; await send(env, mem, gid, null, { title: g.name || 'Gruppe', body: who + ': ' + txt, channel: 'msgs', type: 'msg' }, { left: 14 }) } catch (e) { console.log('br push', String(e)) }
+          }
+          const brPrev = m => m.t ? m.t.slice(0, 150) : m.bm ? ({ img: '📷 Foto', vid: '🎬 Video', aud: '🎤 Audio', file: '📎 ' + (m.bm.n || 'Datei') })[m.bm.k] || 'Neue Nachricht' : 'Neue Nachricht';
+
+          /* ===== Telegram ===== */
+          async function brTgHook(env, req, ctx) {
+            if (!env.TG_TOKEN || req.headers.get('X-Telegram-Bot-Api-Secret-Token') !== await brTgSecret(env)) return new Response('nein', { status: 403 });
+            const u = await req.json().catch(() => null);
+            if (u) ctx.waitUntil(brTgUpdate(env, u).catch(e => console.log('tg update', String(e))));
+            return new Response('ok');
+          }
+          function brTgMedia(m) {
+            if (m.photo && m.photo.length) { const ps = m.photo.slice().sort((a, b) => a.width * a.height - b.width * b.height); const p = ps.filter(x => Math.max(x.width, x.height) <= 1600).pop() || ps[0]; return { k: 'img', f: p.file_id, w: p.width, h: p.height, s: p.file_size || 0 } }
+            if (m.sticker) { const s = m.sticker; if (!s.is_animated && !s.is_video) return { k: 'img', f: s.file_id, w: s.width, h: s.height, st: 1, mt: 'image/webp' }; if (s.is_video) return { k: 'vid', f: s.file_id, w: s.width, h: s.height, st: 1, gif: 1, mt: 'video/webm' }; if (s.thumbnail) return { k: 'img', f: s.thumbnail.file_id, w: s.thumbnail.width, h: s.thumbnail.height, st: 1 }; return null }
+            if (m.animation) { const a = m.animation; return { k: 'vid', f: a.file_id, w: a.width, h: a.height, d: a.duration, gif: 1, s: a.file_size || 0, mt: a.mime_type || 'video/mp4' } }
+            if (m.video) { const v = m.video; return { k: 'vid', f: v.file_id, w: v.width, h: v.height, d: v.duration, s: v.file_size || 0, mt: v.mime_type || 'video/mp4' } }
+            if (m.video_note) { const v = m.video_note; return { k: 'vid', f: v.file_id, w: v.length, h: v.length, d: v.duration, s: v.file_size || 0, mt: 'video/mp4', rd: 1 } }
+            if (m.voice) { const v = m.voice; return { k: 'aud', f: v.file_id, d: v.duration, s: v.file_size || 0, mt: v.mime_type || 'audio/ogg' } }
+            if (m.audio) { const a = m.audio; return { k: 'aud', f: a.file_id, d: a.duration, s: a.file_size || 0, mt: a.mime_type || 'audio/mpeg', n: [a.performer, a.title].filter(Boolean).join(' – ') || a.file_name || null } }
+            if (m.document) { const d = m.document; const im = /^image\/(jpeg|png|gif|webp)$/.test(d.mime_type || ''); return { k: im ? 'img' : 'file', f: d.file_id, n: String(d.file_name || 'Datei').slice(0, 120), s: d.file_size || 0, mt: d.mime_type || null } }
+            return null;
+          }
+          async function brTgUpdate(env, u) {
+            const mc = u.my_chat_member;
+            if (mc && mc.chat && /left|kicked/.test(mc.new_chat_member && mc.new_chat_member.status)) { const gid = await db(env, 'brtg/' + mc.chat.id); if (brKey(gid)) await brUnlink(env, gid, 'tg', 'gone'); return }
+            const m = u.message; if (!m || !m.chat) return;
+            const chat = String(m.chat.id);
+            if (m.migrate_to_chat_id) { const gid = await db(env, 'brtg/' + chat); if (brKey(gid)) { const nc = String(m.migrate_to_chat_id); await db(env, '', { m: 'PATCH', b: { ['brtg/' + chat]: null, ['brtg/' + nc]: gid, ['brsec/' + gid + '/tg/chat']: nc } }) } return }
+            const text = String(m.text || '');
+            const cmd = /^\/(start|opferchat)(@\w+)?(?:\s+(\S+))?/i.exec(text);
+            if (cmd) {
+              if (m.chat.type === 'private') { await tg(env, 'sendMessage', { chat_id: chat, text: 'Hallo! Ich verbinde Telegram-Gruppen mit Opferchat. Öffne in Opferchat die Gruppe → Infos → Telegram verbinden.' }); return }
+              if (!cmd[3]) { await tg(env, 'sendMessage', { chat_id: chat, text: 'So verbindest du diese Gruppe: In Opferchat die Gruppe öffnen → Infos → „Telegram verbinden“, dann hier /opferchat CODE schreiben.' }); return }
+              const c = await brTakeCode(env, cmd[3], 'tg');
+              if (!c) { await tg(env, 'sendMessage', { chat_id: chat, text: 'Der Code stimmt nicht oder ist abgelaufen. Hol dir in Opferchat einen neuen.' }); return }
+              await brLink(env, c.gid, 'tg', { t: String(m.chat.title || 'Telegram').slice(0, 80) }, { chat }, chat, c.by);
+              await tg(env, 'sendMessage', { chat_id: chat, text: '✅ Verbunden mit der Opferchat-Gruppe „' + (c.g.name || 'Gruppe') + '“. Nachrichten gehen ab jetzt in beide Richtungen.' + (u._noPriv ? '' : '\nWichtig: Damit ich alle Nachrichten sehe, mach mich zum Admin dieser Gruppe.') });
+              await brSys(env, c.gid, 'tg', 'Mit der Telegram-Gruppe „' + (m.chat.title || '') + '“ verbunden');
+              return;
+            }
+            const gid = await db(env, 'brtg/' + chat);
+            if (!brKey(gid) || !m.from || m.from.is_bot) return;
+            const g = await db(env, 'groups/' + gid);
+            if (!g) { await brUnlink(env, gid, 'tg', 'gone'); return }
+            let t = String(m.text || m.caption || '');
+            if (m.location) t = (t ? t + '\n' : '') + '📍 https://maps.google.com/?q=' + m.location.latitude + ',' + m.location.longitude;
+            if (m.poll) t = '📊 ' + m.poll.question + '\n' + (m.poll.options || []).map(o => '• ' + o.text).join('\n');
+            if (m.contact) t = '👤 ' + [m.contact.first_name, m.contact.last_name].filter(Boolean).join(' ');
+            if (m.sticker && m.sticker.emoji && !t) t = '';
+            const bm = brTgMedia(m);
+            if (!t && !bm) return;
+            const who = (String([m.from.first_name, m.from.last_name].filter(Boolean).join(' ') || m.from.username || 'Telegram')).slice(0, 60);
+            const msg = { gid, uid: 'br', bs: 'tg', bn: who, bi: String(m.message_id), t: t.slice(0, 2000), ts: Date.now() };
+            if (bm) { if (bm.s > 20e6) bm.big = 1; msg.bm = bm }
+            await db(env, 'chatmsgs/' + gid + '/' + pushId(), { m: 'PUT', b: msg });
+            await brPush(env, gid, g, who, brPrev(msg));
+          }
+          /* Opferchat → Telegram */
+          async function brToTg(env, sec, who, text, file, kind, gifUrl, sp) {
+            const head = '<b>' + brEsc(who) + '</b>';
+            const body = text ? (sp ? '<tg-spoiler>' + brEsc(text) + '</tg-spoiler>' : brEsc(text)) : '';
+            if (gifUrl) return tg(env, 'sendAnimation', { chat_id: sec.chat, animation: gifUrl, caption: head + (body ? '\n' + body : ''), parse_mode: 'HTML' });
+            if (file && file.size <= TGMAX) {
+              const meth = kind === 'img' ? (file.type === 'image/gif' ? ['sendAnimation', 'animation'] : ['sendPhoto', 'photo']) : kind === 'vid' ? ['sendVideo', 'video'] : kind === 'aud' ? ['sendVoice', 'voice'] : ['sendDocument', 'document'];
+              const mk = (m, f) => { const fd = new FormData(); fd.append('chat_id', sec.chat); fd.append('caption', (head + (body ? '\n' + body : '')).slice(0, 1024)); fd.append('parse_mode', 'HTML'); if (sp && m !== 'sendDocument') fd.append('has_spoiler', 'true'); fd.append(f, file, file.name || 'datei'); return fd };
+              let j = await tg(env, meth[0], mk(...meth));
+              if (!j.ok && meth[0] !== 'sendDocument') j = await tg(env, 'sendDocument', mk('sendDocument', 'document'));
+              return j;
+            }
+            const extra = file ? '\n(' + (kind === 'vid' ? 'Video' : 'Datei') + ' zu groß für Telegram, in Opferchat ansehen)' : '';
+            return tg(env, 'sendMessage', { chat_id: sec.chat, text: (head + (body ? ': ' + body : '') + brEsc(extra)).slice(0, 4096), parse_mode: 'HTML', link_preview_options: { is_disabled: false } });
+          }
+
+          /* ===== Discord ===== */
+          async function brDcVerify(env, sig, ts, body) {
+            try {
+              const hx = s => new Uint8Array(String(s).match(/.{1,2}/g).map(x => parseInt(x, 16)));
+              let key;
+              try { key = await crypto.subtle.importKey('raw', hx(env.DC_KEY), { name: 'Ed25519' }, false, ['verify']) } catch (e) { key = await crypto.subtle.importKey('raw', hx(env.DC_KEY), { name: 'NODE-ED25519', namedCurve: 'NODE-ED25519' }, false, ['verify']) }
+              return await crypto.subtle.verify(key.algorithm, key, hx(sig), enc.encode(ts + body));
+            } catch (e) { console.log('dc verify', String(e)); return false }
+          }
+          async function brDcHook(env, req, ctx) {
+            if (!env.DC_KEY) return new Response('aus', { status: 404 });
+            const sig = req.headers.get('X-Signature-Ed25519'), ts = req.headers.get('X-Signature-Timestamp'), body = await req.text();
+            if (!sig || !ts || !(await brDcVerify(env, sig, ts, body))) return new Response('falsche Signatur', { status: 401 });
+            const it = JSON.parse(body), R = o => new Response(JSON.stringify(o), { headers: { 'Content-Type': 'application/json' } });
+            if (it.type === 1) return R({ type: 1 });
+            if (it.type === 2 && it.data && it.data.name === 'opferchat') {
+              ctx.waitUntil(brDcLink(env, it).then(t => dc(env, '/webhooks/' + it.application_id + '/' + it.token + '/messages/@original', { m: 'PATCH', b: { content: t } })).catch(e => console.log('dc link', String(e))));
+              return R({ type: 5, data: { flags: 64 } });
+            }
+            return R({ type: 4, data: { content: 'Unbekannter Befehl', flags: 64 } });
+          }
+          async function brDcLink(env, it) {
+            const code = ((it.data.options || []).find(o => o.name === 'code') || {}).value;
+            if (!it.guild_id) return 'Das geht nur in einem Kanal auf einem Server.';
+            const perm = BigInt((it.member && it.member.permissions) || '0');
+            if (!(perm & 8n) && !(perm & 16n) && !(perm & 536870912n)) return 'Nur wer Kanäle oder Webhooks verwalten darf, kann den Kanal verbinden.';
+            const c = await brTakeCode(env, code, 'dc');
+            if (!c) return 'Der Code stimmt nicht oder ist abgelaufen. Hol dir in Opferchat einen neuen.';
+            const ch = String(it.channel_id), wh = await dc(env, '/channels/' + ch + '/webhooks', { m: 'POST', b: { name: 'Opferchat' } });
+            if (!wh || !wh.id || !wh.token) return 'Ich darf in diesem Kanal keine Webhooks anlegen. Gib mir die Berechtigung „Webhooks verwalten“ und versuch es nochmal.';
+            const last = String((BigInt(Date.now() - 1420070400000) << 22n));
+            const name = it.channel && it.channel.name ? '#' + it.channel.name : '#Discord';
+            await brLink(env, c.gid, 'dc', { t: name.slice(0, 80) }, { ch, wid: wh.id, wt: wh.token, last, gd: String(it.guild_id) }, ch, c.by);
+            await brSys(env, c.gid, 'dc', 'Mit dem Discord-Kanal ' + name + ' verbunden');
+            return '✅ Dieser Kanal ist jetzt mit der Opferchat-Gruppe „' + (c.g.name || 'Gruppe') + '“ verbunden. Nachrichten gehen ab jetzt in beide Richtungen.';
+          }
+          const snowGt = (a, b) => a.length !== b.length ? a.length > b.length : a > b;
+          function brDcText(m) {
+            let t = String(m.content || '');
+            for (const u of m.mentions || []) t = t.split('<@' + u.id + '>').join('@' + (u.global_name || u.username)).split('<@!' + u.id + '>').join('@' + (u.global_name || u.username));
+            t = t.replace(/<a?:(\w+):\d+>/g, ':$1:').replace(/<#\d+>/g, '#Kanal').replace(/<@&\d+>/g, '@Rolle').replace(/<t:(\d+)(:\w)?>/g, (x, s) => new Date(+s * 1000).toLocaleString('de-DE'));
+            if (m.sticker_items && m.sticker_items.length && !t) t = '';
+            return t;
+          }
+          function brDcMedia(a) {
+            const ct = String(a.content_type || ''), k = /^image\//.test(ct) ? 'img' : /^video\//.test(ct) ? 'vid' : /^audio\//.test(ct) ? 'aud' : 'file';
+            const o = { k, f: a.url, n: String(a.filename || 'Datei').slice(0, 120), s: a.size || 0, mt: ct || null };
+            if (a.width) { o.w = a.width; o.h = a.height }
+            if (a.duration_secs) o.d = Math.round(a.duration_secs);
+            return o;
+          }
+          /* Neue Discord-Nachrichten holen. force: Zeitplan (ohne 4-Sekunden-Sperre) */
+          async function brDcPoll(env, gid, sec, force) {
+            if (!sec || !sec.ch) return { n: 0 };
+            const now = Date.now();
+            if (!force && now - (sec.pt || 0) < 4000) return { n: 0, wait: 1 };
+            const list = await dc(env, '/channels/' + sec.ch + '/messages?limit=30&after=' + (sec.last || '0'));
+            if (!Array.isArray(list)) {
+              if (list && (list._s === 404 || list._s === 403)) { await brUnlink(env, gid, 'dc', 'gone'); return { e: 'gone' } }
+              await db(env, 'brsec/' + gid + '/dc/pt', { m: 'PUT', b: now }); return { n: 0 };
+            }
+            const ms = list.sort((a, b) => snowGt(a.id, b.id) ? 1 : -1);
+            const o = { ['brsec/' + gid + '/dc/pt']: now };
+            let last = sec.last || '0', n = 0, lastMsg = null;
+            for (const m of ms) {
+              if (snowGt(m.id, last)) last = m.id;
+              if (m.webhook_id === sec.wid || (m.author && m.author.bot && String(m.author.id) === String(env.DC_APP))) continue;
+              if (![0, 19, 20].includes(m.type) || !m.author) continue;
+              const who = String((m.member && m.member.nick) || m.author.global_name || m.author.username || 'Discord').slice(0, 60);
+              const t = brDcText(m), att = (m.attachments || []).slice(0, 4);
+              const stk = (m.sticker_items || [])[0];
+              const base = { gid, uid: 'br', bs: 'dc', bn: who, bi: String(m.id), ts: Date.now() + n };
+              if (!att.length && !stk && !t) continue;
+              const first = { ...base, t: t.slice(0, 2000) };
+              if (att[0]) first.bm = brDcMedia(att[0]); else if (stk && stk.format_type !== 3) first.bm = { k: 'img', f: 'https://media.discordapp.net/stickers/' + stk.id + (stk.format_type === 4 ? '.gif' : '.png') + '?size=240', st: 1 };
+              else if (stk) first.t = (t ? t + ' ' : '') + '[Sticker: ' + stk.name + ']';
+              o['chatmsgs/' + gid + '/' + pushId()] = first; n++; lastMsg = first;
+              for (const a of att.slice(1)) { o['chatmsgs/' + gid + '/' + pushId()] = { ...base, ts: Date.now() + n, t: '', bm: brDcMedia(a) }; n++ }
+            }
+            o['brsec/' + gid + '/dc/last'] = last;
+            await db(env, '', { m: 'PATCH', b: o });
+            if (n && lastMsg) { const g = await db(env, 'groups/' + gid); if (g) await brPush(env, gid, g, lastMsg.bn, (n > 1 ? '(' + n + ') ' : '') + brPrev(lastMsg)) }
+            return { n };
+          }
+          async function brPollReq(env, uid, b) {
+            const gid = String(b.gid || ''); if (!brKey(gid)) return { e: 'gid' };
+            const sec = await db(env, 'brsec/' + gid + '/dc'); if (!sec) return { n: 0, off: 1 };
+            if (!(await brMember(env, gid, uid))) return { e: 'member' };
+            return brDcPoll(env, gid, sec, false);
+          }
+          async function brCron(env) {
+            if (!env.DC_TOKEN) return { n: 0 };
+            const all = (await db(env, 'brsec')) || {};
+            let n = 0, k = 0;
+            for (const [gid, s] of Object.entries(all)) { if (!s || !s.dc || !brKey(gid)) continue; if (++k > 8) break; try { n += (await brDcPoll(env, gid, s.dc, true)).n || 0 } catch (e) { console.log('dc poll', gid, String(e)) } }
+            return { n, k };
+          }
+          /* Opferchat → Discord (Webhook: eigener Name pro Nachricht) */
+          async function brToDc(env, gid, sec, who, text, file, gifUrl, sp) {
+            let content = text ? (sp ? '||' + text.replace(/\|\|/g, '| |') + '||' : text) : '';
+            if (gifUrl) content = (content ? content + '\n' : '') + gifUrl;
+            let big = false;
+            if (file && file.size > DCMAX) { big = true; content = (content ? content + '\n' : '') + '(Datei zu groß für Discord, in Opferchat ansehen)' }
+            const fd = new FormData();
+            fd.append('payload_json', JSON.stringify({ username: (who + ' · Opferchat').replace(/discord/ig, 'D1scord').slice(0, 80), content: content.slice(0, 2000), allowed_mentions: { parse: [] } }));
+            if (file && !big) fd.append('files[0]', file, (sp ? 'SPOILER_' : '') + (file.name || 'datei'));
+            const r = await dc(env, '/webhooks/' + sec.wid + '/' + sec.wt + '?wait=false', { m: 'POST', form: fd });
+            if (r && r._s === 404) await brUnlink(env, gid, 'dc', 'gone');
+            return r;
+          }
+          /* Nachricht aus Opferchat weitergeben (App ruft das nach dem Senden auf; Fotos usw. schickt die App mit) */
+          const BRGIF = /^https:\/\/media\d*\.giphy\.com\/media\/[A-Za-z0-9]{5,30}\/[a-z0-9_]+\.gif$/;
+          async function brOut(env, uid, req) {
+            const ct = req.headers.get('Content-Type') || '';
+            let b = {}, file = null;
+            if (/multipart\/form-data/.test(ct)) { const fd = await req.formData(); for (const [k, v] of fd.entries()) { if (typeof v === 'string') b[k] = v; else if (k === 'f') file = v } }
+            else b = await req.json().catch(() => ({}));
+            const gid = String(b.gid || ''), mid = String(b.mid || '');
+            if (!brKey(gid) || !brKey(mid)) return { e: 'id' };
+            const sec = await db(env, 'brsec/' + gid);
+            if (!sec || (!sec.tg && !sec.dc)) return { e: 'nobr' };
+            const m = await db(env, 'chatmsgs/' + gid + '/' + mid);
+            if (!m || m.uid !== uid || m.del || Date.now() - (m.ts || 0) > 15 * 60e3) return { e: 'msg' };
+            if (await db(env, 'brd/' + gid + '/' + mid)) return { n: 0, dup: 1 };
+            await db(env, 'brd/' + gid + '/' + mid, { m: 'PUT', b: Date.now() });
+            const who = await dname(env, uid);
+            let text = String(m.t || '');
+            if (m.sng && m.sng.t) text = (text ? text + '\n' : '') + '🎵 ' + m.sng.t + ' – ' + (m.sng.a || '') + (m.sng.d ? ' https://www.deezer.com/track/' + m.sng.d : '');
+            if (m.loc && m.loc.la != null) text = (text ? text + '\n' : '') + '📍 https://maps.google.com/?q=' + m.loc.la + ',' + m.loc.lo;
+            if (m.po) text = '📊 ' + text;
+            if (m.once) { text = '📷 Einmalbild (nur in Opferchat zu sehen)'; file = null }
+            if (m.cl) return { n: 0 };
+            const kind = m.img || m.stc || m.stk ? 'img' : m.vid ? 'vid' : m.aud ? 'aud' : 'file';
+            const gifUrl = m.gif && BRGIF.test(String(b.u || '')) ? b.u : null;
+            if (!text && !file && !gifUrl) return { n: 0 };
+            let n = 0;
+            if (sec.tg) { try { if ((await brToTg(env, sec.tg, who, text, file, kind, gifUrl, !!m.sp)).ok) n++ } catch (e) { console.log('br tg out', String(e)) } }
+            if (sec.dc) { try { const r = await brToDc(env, gid, sec.dc, who, text, file, gifUrl, !!m.sp); if (r && !r._s) n++ } catch (e) { console.log('br dc out', String(e)) } }
+            return { n };
+          }
+          /* Fotos, Videos usw. von Telegram/Discord für die App (nur Mitglieder der Gruppe) */
+          async function brFile(env, req, url) {
+            let tok;
+            try { tok = await verifyIdToken((req.headers.get('Authorization') || '').replace(/^Bearer /, ''), env.PROJECT_ID) } catch (e) { return new Response('nicht angemeldet', { status: 401, headers: CORS }) }
+            const gid = url.searchParams.get('g') || '', mid = url.searchParams.get('m') || '', th = url.searchParams.get('th');
+            if (!brKey(gid) || !brKey(mid)) return new Response('id', { status: 400, headers: CORS });
+            if (!(await brMember(env, gid, tok.sub))) return new Response('kein Mitglied', { status: 403, headers: CORS });
+            const m = await db(env, 'chatmsgs/' + gid + '/' + mid);
+            if (!m || m.uid !== 'br' || !m.bm || !m.bm.f) return new Response('weg', { status: 404, headers: CORS });
+            let src = null;
+            if (m.bs === 'tg') {
+              if (!env.TG_TOKEN) return new Response('aus', { status: 404, headers: CORS });
+              const j = await tg(env, 'getFile', { file_id: m.bm.f });
+              if (!j.ok || !j.result.file_path) return new Response('zu groß oder weg', { status: 404, headers: CORS });
+              src = 'https://api.telegram.org/file/bot' + env.TG_TOKEN + '/' + j.result.file_path;
+            } else if (m.bs === 'dc') {
+              src = m.bm.f;
+              if (/cdn\.discordapp\.com\/attachments\//.test(src) && env.DC_TOKEN) { const r = await dc(env, '/attachments/refresh-urls', { m: 'POST', b: { attachment_urls: [src] } }); if (r && r.refreshed_urls && r.refreshed_urls[0]) src = r.refreshed_urls[0].refreshed }
+              if (!/^https:\/\/(cdn|media)\.discordapp\.(com|net)\//.test(src)) return new Response('weg', { status: 404, headers: CORS });
+            } else return new Response('weg', { status: 404, headers: CORS });
+            const r = await fetch(src);
+            if (!r.ok) return new Response('weg', { status: 404, headers: CORS });
+            const h = { ...CORS, 'Content-Type': m.bm.mt || r.headers.get('Content-Type') || 'application/octet-stream', 'Cache-Control': 'private, max-age=86400' };
+            if (r.headers.get('Content-Length')) h['Content-Length'] = r.headers.get('Content-Length');
+            return new Response(r.body, { headers: h });
+          }
+          async function brRoute(env, req, url, ctx) {
+            const p = url.pathname;
+            if (p === '/br/tg' && req.method === 'POST') return brTgHook(env, req, ctx);
+            if (p === '/br/dc' && req.method === 'POST') return brDcHook(env, req, ctx);
+            if (p === '/br/info' && req.method === 'GET') return brJ(await brInfo(env));
+            if (p === '/br/f' && req.method === 'GET') return brFile(env, req, url);
+            if (req.method !== 'POST' || !['/br/code', '/br/unlink', '/br/out', '/br/poll'].includes(p)) return new Response('nicht gefunden', { status: 404, headers: CORS });
+            let uid;
+            try { uid = (await verifyIdToken((req.headers.get('Authorization') || '').replace(/^Bearer /, ''), env.PROJECT_ID)).sub } catch (e) { return new Response('nicht angemeldet', { status: 401, headers: CORS }) }
+            if (p === '/br/out') return brJ(await brOut(env, uid, req));
+            const b = await req.json().catch(() => ({}));
+            return brJ(p === '/br/code' ? await brCode(env, uid, b) : p === '/br/unlink' ? await brUnlinkReq(env, uid, b) : await brPollReq(env, uid, b));
+          }
           export default {
-            async scheduled(ev, env, ctx) { ctx.waitUntil(cron(env).then(r => console.log('cron', JSON.stringify(r))).catch(e => console.log('cron Fehler', String(e)))) },
+            async scheduled(ev, env, ctx) {
+              // Jede Minute: Discord-Nachrichten abholen. Zur vollen und halben Stunde stattdessen aufräumen (Konten nach 6 Monaten).
+              const min = new Date(ev.scheduledTime || Date.now()).getUTCMinutes();
+              if (min % 30 === 0) ctx.waitUntil(cron(env).then(r => console.log('cron', JSON.stringify(r))).catch(e => console.log('cron Fehler', String(e))));
+              else ctx.waitUntil(brCron(env).then(r => { if (r.n) console.log('discord', JSON.stringify(r)) }).catch(e => console.log('discord Fehler', String(e))));
+            },
             async fetch(req, env, ctx) {
               if (req.method === 'OPTIONS') return new Response(null, { headers: CORS });
               const url = new URL(req.url);
               if (req.method === 'GET' && url.pathname === '/ek') { try { return ek(url) } catch (e) { return new Response('{"u":""}', { headers: { ...CORS, 'Content-Type': 'application/json' } }) } }
               if (req.method === 'GET' && url.pathname === '/mu') { try { return await mu(url, env, ctx) } catch (e) { console.log('mu', String(e)); return new Response('{"e":"musik"}', { status: 502, headers: { ...CORS, 'Content-Type': 'application/json' } }) } }
+              if (url.pathname.startsWith('/br/')) { try { return await brRoute(env, req, url, ctx) } catch (e) { console.log('br', String(e)); return new Response('Fehler', { status: 500, headers: CORS }) } }
               if (req.method === 'GET') return new Response('Opferchat Push läuft', { headers: CORS });
               if (!['/notify', '/pw', '/turn', '/purge', '/pwreset'].includes(url.pathname) || req.method !== 'POST') return new Response('nicht gefunden', { status: 404, headers: CORS });
               let tok, uid;
@@ -548,9 +907,46 @@ jobs:
           else
             echo "Kein Spotify-Schlüssel (SPOTIFY_ID, SPOTIFY_SECRET). Musik läuft trotzdem, nur ohne Spotify-Player."
           fi
+          if [ -n "$TG_TOKEN" ]; then
+            printf '%s' "$TG_TOKEN" | npx --yes wrangler@4 secret put TG_TOKEN
+            echo "Telegram-Schlüssel eingerichtet"
+          else
+            echo "Kein Telegram-Bot (Secret TELEGRAM_TOKEN). Gruppen lassen sich nicht mit Telegram verbinden."
+          fi
+          if [ -n "$DC_TOKEN" ] && [ -n "$DC_APP" ] && [ -n "$DC_KEY" ]; then
+            printf '%s' "$DC_TOKEN" | npx --yes wrangler@4 secret put DC_TOKEN
+            printf '%s' "$DC_APP" | npx --yes wrangler@4 secret put DC_APP
+            printf '%s' "$DC_KEY" | npx --yes wrangler@4 secret put DC_KEY
+            echo "Discord-Schlüssel eingerichtet"
+          else
+            echo "Kein Discord-Bot (Secrets DISCORD_TOKEN, DISCORD_APP_ID, DISCORD_PUBLIC_KEY). Gruppen lassen sich nicht mit Discord verbinden."
+          fi
           for i in $(seq 1 12); do T=$(curl -s --max-time 10 "$URL" || true); if echo "$T" | grep -q "Opferchat Push"; then echo "Push-Server antwortet"; break; fi; echo "warte auf $URL ($i)"; sleep 10; done
           echo "URL=$URL" >> $GITHUB_ENV
           echo "Push-Server: $URL"
+      - name: Telegram und Discord verbinden
+        run: |
+          if [ -n "$TG_TOKEN" ]; then
+            SEC=$(printf '%s' "$TG_TOKEN" | sha256sum | cut -c1-48)
+            R=$(curl -s "https://api.telegram.org/bot$TG_TOKEN/setWebhook" -d "url=$URL/br/tg" -d "secret_token=$SEC" --data-urlencode 'allowed_updates=["message","my_chat_member"]' -d "drop_pending_updates=true")
+            echo "Telegram-Webhook: $R"
+            curl -s "https://api.telegram.org/bot$TG_TOKEN/setMyCommands" -H 'Content-Type: application/json' -d '{"commands":[{"command":"opferchat","description":"Diese Gruppe mit Opferchat verbinden"}]}' ; echo
+            curl -s "https://api.telegram.org/bot$TG_TOKEN/getMe" | node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>{try{const j=JSON.parse(d);console.log('Telegram-Bot: @'+j.result.username+(j.result.can_read_all_group_messages?' (sieht alle Nachrichten)':' – WICHTIG: bei @BotFather mit /setprivacy auf Disable stellen, sonst sieht der Bot in Gruppen nur Befehle'))}catch(e){console.log('::warning::Telegram-Bot antwortet nicht, Token prüfen')}})"
+          fi
+          if [ -n "$DC_TOKEN" ] && [ -n "$DC_APP" ] && [ -n "$DC_KEY" ]; then
+            H="Authorization: Bot $DC_TOKEN"
+            R=$(curl -s -X PUT "https://discord.com/api/v10/applications/$DC_APP/commands" -H "$H" -H 'Content-Type: application/json' -d '[{"name":"opferchat","description":"Diesen Kanal mit einer Opferchat-Gruppe verbinden","options":[{"type":3,"name":"code","description":"Code aus Opferchat","required":true}],"contexts":[0],"default_member_permissions":"536870912"}]')
+            echo "Discord-Befehl: $(echo "$R" | head -c 200)"
+            sleep 15
+            OK=0
+            for i in 1 2 3 4 5; do
+              R=$(curl -s -X PATCH "https://discord.com/api/v10/applications/@me" -H "$H" -H 'Content-Type: application/json' -d "{\"interactions_endpoint_url\":\"$URL/br/dc\"}")
+              if echo "$R" | grep -q "interactions_endpoint_url"; then OK=1; echo "Discord-Adresse eingetragen"; break; fi
+              echo "Versuch $i: $(echo "$R" | head -c 200)"; sleep 10
+            done
+            [ "$OK" = 1 ] || echo "::warning::Discord-Adresse nicht eingetragen. Trag im Discord Developer Portal unter General Information als Interactions Endpoint URL ein: $URL/br/dc"
+            echo "Bot einladen: https://discord.com/oauth2/authorize?client_id=$DC_APP&scope=bot%20applications.commands&permissions=536988672"
+          fi
       - name: Adresse in Firebase eintragen
         run: |
           node -e "$CFG" "$URL"
