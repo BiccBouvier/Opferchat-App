@@ -23,7 +23,7 @@ jobs:
           cd desk
           cat > main.js <<'EOF'
           'use strict';
-          /* Opferchat für Windows: ein Fenster um https://opferchat.com mit Symbol im Infobereich,
+          /* Ockerchat für Windows: ein Fenster um https://opferchat.com mit Symbol im Infobereich,
              Windows-Benachrichtigungen, Zahl auf dem Taskleisten-Symbol, Bildschirm teilen und Updates. */
           const { app, BrowserWindow, Tray, Menu, nativeImage, Notification, ipcMain, shell, session, desktopCapturer, screen, clipboard } = require('electron');
           const path = require('path');
@@ -34,45 +34,47 @@ jobs:
           const AUTH_HOSTS = new Set(['opferchat.firebaseapp.com', 'accounts.google.com']);
           const APP_ID = 'com.opferchat.desktop';
           const ICON = path.join(__dirname, 'icon.png');
+          /* Daten (Anmeldung, Einstellungen) bleiben im alten Ordner, sonst wären nach dem Umbenennen alle abgemeldet */
+          try { app.setPath('userData', path.join(app.getPath('appData'), 'Opferchat')); } catch (e) {}
           const HIDDEN_ARG = '--hidden';
 
           /* ---------- Texte ---------- */
           const TX = {
-            de: { open: 'Opferchat öffnen', autostart: 'Mit Windows starten', tray: 'Im Hintergrund weiterlaufen', upd: 'Nach Updates suchen', updNow: 'Neu starten und aktualisieren', quit: 'Beenden',
-              bgTitle: 'Opferchat läuft weiter', bgBody: 'Nachrichten und Anrufe kommen weiter an. Beenden kannst du über das Symbol unten rechts.',
+            de: { open: 'Ockerchat öffnen', autostart: 'Mit Windows starten', tray: 'Im Hintergrund weiterlaufen', upd: 'Nach Updates suchen', updNow: 'Neu starten und aktualisieren', quit: 'Beenden',
+              bgTitle: 'Ockerchat läuft weiter', bgBody: 'Nachrichten und Anrufe kommen weiter an. Beenden kannst du über das Symbol unten rechts.',
               updTitle: 'Update bereit', updBody: 'Version {v} wird beim nächsten Start installiert.', noUpd: 'Du hast schon die neueste Version.', updErr: 'Gerade lässt sich nicht nach Updates suchen.',
               unread: '{n} ungelesen', undo: 'Rückgängig', redo: 'Wiederholen', cut: 'Ausschneiden', copy: 'Kopieren', paste: 'Einfügen', selectAll: 'Alles auswählen',
               copyLink: 'Link kopieren', openLink: 'Link im Browser öffnen', copyImg: 'Bild kopieren', saveImg: 'Bild speichern unter …', addDict: 'Zum Wörterbuch hinzufügen',
               pTitle: 'Bildschirm teilen', pHint: 'Wähl aus, was die anderen sehen sollen.', pScreens: 'Bildschirme', pWindows: 'Fenster', pShare: 'Teilen', pCancel: 'Abbrechen', pScreen: 'Bildschirm {n}', pNone: 'Nichts gefunden.',
-              oTitle: 'Keine Verbindung', oText: 'Opferchat braucht Internet. Prüf dein WLAN oder dein Netzwerkkabel.', oRetry: 'Nochmal versuchen', oAuto: 'Wir versuchen es gleich automatisch wieder.' },
-            en: { open: 'Open Opferchat', autostart: 'Start with Windows', tray: 'Keep running in the background', upd: 'Check for updates', updNow: 'Restart and update', quit: 'Quit',
-              bgTitle: 'Opferchat is still running', bgBody: 'Messages and calls still come in. You can quit from the icon in the bottom right.',
+              oTitle: 'Keine Verbindung', oText: 'Ockerchat braucht Internet. Prüf dein WLAN oder dein Netzwerkkabel.', oRetry: 'Nochmal versuchen', oAuto: 'Wir versuchen es gleich automatisch wieder.' },
+            en: { open: 'Open Ockerchat', autostart: 'Start with Windows', tray: 'Keep running in the background', upd: 'Check for updates', updNow: 'Restart and update', quit: 'Quit',
+              bgTitle: 'Ockerchat is still running', bgBody: 'Messages and calls still come in. You can quit from the icon in the bottom right.',
               updTitle: 'Update ready', updBody: 'Version {v} will be installed the next time you start.', noUpd: 'You already have the latest version.', updErr: 'Can’t check for updates right now.',
               unread: '{n} unread', undo: 'Undo', redo: 'Redo', cut: 'Cut', copy: 'Copy', paste: 'Paste', selectAll: 'Select all',
               copyLink: 'Copy link', openLink: 'Open link in browser', copyImg: 'Copy image', saveImg: 'Save image as …', addDict: 'Add to dictionary',
               pTitle: 'Share screen', pHint: 'Choose what the others should see.', pScreens: 'Screens', pWindows: 'Windows', pShare: 'Share', pCancel: 'Cancel', pScreen: 'Screen {n}', pNone: 'Nothing found.',
-              oTitle: 'No connection', oText: 'Opferchat needs the internet. Check your Wi-Fi or network cable.', oRetry: 'Try again', oAuto: 'We’ll try again automatically in a moment.' },
-            es: { open: 'Abrir Opferchat', autostart: 'Iniciar con Windows', tray: 'Seguir en segundo plano', upd: 'Buscar actualizaciones', updNow: 'Reiniciar y actualizar', quit: 'Salir',
-              bgTitle: 'Opferchat sigue abierto', bgBody: 'Los mensajes y llamadas siguen llegando. Puedes salir desde el icono de abajo a la derecha.',
+              oTitle: 'No connection', oText: 'Ockerchat needs the internet. Check your Wi-Fi or network cable.', oRetry: 'Try again', oAuto: 'We’ll try again automatically in a moment.' },
+            es: { open: 'Abrir Ockerchat', autostart: 'Iniciar con Windows', tray: 'Seguir en segundo plano', upd: 'Buscar actualizaciones', updNow: 'Reiniciar y actualizar', quit: 'Salir',
+              bgTitle: 'Ockerchat sigue abierto', bgBody: 'Los mensajes y llamadas siguen llegando. Puedes salir desde el icono de abajo a la derecha.',
               updTitle: 'Actualización lista', updBody: 'La versión {v} se instalará la próxima vez que inicies.', noUpd: 'Ya tienes la versión más reciente.', updErr: 'Ahora no se pueden buscar actualizaciones.',
               unread: '{n} sin leer', undo: 'Deshacer', redo: 'Rehacer', cut: 'Cortar', copy: 'Copiar', paste: 'Pegar', selectAll: 'Seleccionar todo',
               copyLink: 'Copiar enlace', openLink: 'Abrir enlace en el navegador', copyImg: 'Copiar imagen', saveImg: 'Guardar imagen como …', addDict: 'Añadir al diccionario',
               pTitle: 'Compartir pantalla', pHint: 'Elige lo que deben ver los demás.', pScreens: 'Pantallas', pWindows: 'Ventanas', pShare: 'Compartir', pCancel: 'Cancelar', pScreen: 'Pantalla {n}', pNone: 'No se encontró nada.',
-              oTitle: 'Sin conexión', oText: 'Opferchat necesita internet. Revisa tu wifi o el cable de red.', oRetry: 'Intentar de nuevo', oAuto: 'Lo volveremos a intentar automáticamente en un momento.' },
-            eo: { open: 'Malfermi Opferchat', autostart: 'Starti kun Windows', tray: 'Daŭre funkcii fone', upd: 'Serĉi ĝisdatigojn', updNow: 'Restarti kaj ĝisdatigi', quit: 'Fini',
-              bgTitle: 'Opferchat daŭre funkcias', bgBody: 'Mesaĝoj kaj vokoj daŭre alvenas. Vi povas fini per la piktogramo malsupre dekstre.',
+              oTitle: 'Sin conexión', oText: 'Ockerchat necesita internet. Revisa tu wifi o el cable de red.', oRetry: 'Intentar de nuevo', oAuto: 'Lo volveremos a intentar automáticamente en un momento.' },
+            eo: { open: 'Malfermi Ockerchat', autostart: 'Starti kun Windows', tray: 'Daŭre funkcii fone', upd: 'Serĉi ĝisdatigojn', updNow: 'Restarti kaj ĝisdatigi', quit: 'Fini',
+              bgTitle: 'Ockerchat daŭre funkcias', bgBody: 'Mesaĝoj kaj vokoj daŭre alvenas. Vi povas fini per la piktogramo malsupre dekstre.',
               updTitle: 'Ĝisdatigo preta', updBody: 'Versio {v} estos instalita ĉe la sekva starto.', noUpd: 'Vi jam havas la plej novan version.', updErr: 'Nun ne eblas serĉi ĝisdatigojn.',
               unread: '{n} nelegitaj', undo: 'Malfari', redo: 'Refari', cut: 'Eltondi', copy: 'Kopii', paste: 'Alglui', selectAll: 'Elekti ĉion',
               copyLink: 'Kopii ligilon', openLink: 'Malfermi ligilon en retumilo', copyImg: 'Kopii bildon', saveImg: 'Konservi bildon kiel …', addDict: 'Aldoni al vortaro',
               pTitle: 'Kunhavigi ekranon', pHint: 'Elektu, kion la aliaj vidu.', pScreens: 'Ekranoj', pWindows: 'Fenestroj', pShare: 'Kunhavigi', pCancel: 'Nuligi', pScreen: 'Ekrano {n}', pNone: 'Nenio trovita.',
-              oTitle: 'Neniu konekto', oText: 'Opferchat bezonas interreton. Kontrolu vian vifion aŭ retkablon.', oRetry: 'Reprovi', oAuto: 'Ni aŭtomate reprovos post momento.' },
-            ru: { open: 'Открыть Opferchat', autostart: 'Запускать вместе с Windows', tray: 'Работать в фоне', upd: 'Проверить обновления', updNow: 'Перезапустить и обновить', quit: 'Выйти',
-              bgTitle: 'Opferchat продолжает работать', bgBody: 'Сообщения и звонки по-прежнему приходят. Выйти можно через значок справа внизу.',
+              oTitle: 'Neniu konekto', oText: 'Ockerchat bezonas interreton. Kontrolu vian vifion aŭ retkablon.', oRetry: 'Reprovi', oAuto: 'Ni aŭtomate reprovos post momento.' },
+            ru: { open: 'Открыть Ockerchat', autostart: 'Запускать вместе с Windows', tray: 'Работать в фоне', upd: 'Проверить обновления', updNow: 'Перезапустить и обновить', quit: 'Выйти',
+              bgTitle: 'Ockerchat продолжает работать', bgBody: 'Сообщения и звонки по-прежнему приходят. Выйти можно через значок справа внизу.',
               updTitle: 'Обновление готово', updBody: 'Версия {v} установится при следующем запуске.', noUpd: 'У тебя уже последняя версия.', updErr: 'Сейчас не получается проверить обновления.',
               unread: 'Непрочитанных: {n}', undo: 'Отменить', redo: 'Повторить', cut: 'Вырезать', copy: 'Копировать', paste: 'Вставить', selectAll: 'Выделить всё',
               copyLink: 'Копировать ссылку', openLink: 'Открыть ссылку в браузере', copyImg: 'Копировать изображение', saveImg: 'Сохранить изображение как …', addDict: 'Добавить в словарь',
               pTitle: 'Показ экрана', pHint: 'Выбери, что увидят остальные.', pScreens: 'Экраны', pWindows: 'Окна', pShare: 'Показать', pCancel: 'Отмена', pScreen: 'Экран {n}', pNone: 'Ничего не найдено.',
-              oTitle: 'Нет соединения', oText: 'Opferchat нужен интернет. Проверь Wi-Fi или сетевой кабель.', oRetry: 'Попробовать снова', oAuto: 'Скоро попробуем снова автоматически.' }
+              oTitle: 'Нет соединения', oText: 'Ockerchat нужен интернет. Проверь Wi-Fi или сетевой кабель.', oRetry: 'Попробовать снова', oAuto: 'Скоро попробуем снова автоматически.' }
           };
 
           /* ---------- Einstellungen ---------- */
@@ -161,7 +163,7 @@ jobs:
             const b = goodBounds(S.bounds) || { width: 1100, height: 760 };
             win = new BrowserWindow({
               x: b.x, y: b.y, width: b.width, height: b.height, minWidth: 360, minHeight: 500,
-              show: false, title: 'Opferchat', backgroundColor: '#1d2340', icon: ICON, autoHideMenuBar: true,
+              show: false, title: 'Ockerchat', backgroundColor: '#1d2340', icon: ICON, autoHideMenuBar: true,
               webPreferences: {
                 preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true,
                 spellcheck: true, backgroundThrottling: false, autoplayPolicy: 'no-user-gesture-required'
@@ -210,7 +212,7 @@ jobs:
             });
             wc.on('did-finish-load', () => { try { wc.setZoomLevel(S.zoom || 0); } catch (e) {} });
             wc.on('render-process-gone', () => { setTimeout(() => loadSite(), 1500); });
-            wc.on('page-title-updated', (e, title) => { if (/^(\(\d+\) )?Opferchat/.test(title) || !isSite(wc.getURL())) return; e.preventDefault(); });
+            wc.on('page-title-updated', (e, title) => { if (/^(\(\d+\) )?Ockerchat/.test(title) || !isSite(wc.getURL())) return; e.preventDefault(); });
 
             /* Tastenkürzel: neu laden, zoomen, Vollbild, Entwicklertools */
             wc.on('before-input-event', (e, i) => {
@@ -269,7 +271,7 @@ jobs:
             const key = tag || ('t' + Date.now() + Math.random());
             const old = notes.get(key);
             if (old) { try { old.close(); } catch (e) {} notes.delete(key); }
-            const n = new Notification({ title: str(title, 150) || 'Opferchat', body: str(body, 400), icon: ICON });
+            const n = new Notification({ title: str(title, 150) || 'Ockerchat', body: str(body, 400), icon: ICON });
             n.on('click', () => { showWin(); if (click) click(); });
             n.on('close', () => { if (notes.get(key) === n) notes.delete(key); });
             notes.set(key, n);
@@ -288,7 +290,7 @@ jobs:
             }
             trayDot = n > 0 && trayImg ? nativeImage.createFromDataURL(trayImg) : null;
             if (tray) {
-              try { tray.setImage(trayDot || trayIcon()); tray.setToolTip(n > 0 ? 'Opferchat · ' + t('unread', { n }) : 'Opferchat'); } catch (e) {}
+              try { tray.setImage(trayDot || trayIcon()); tray.setToolTip(n > 0 ? 'Ockerchat · ' + t('unread', { n }) : 'Ockerchat'); } catch (e) {}
             }
           }
 
@@ -312,7 +314,7 @@ jobs:
           function refreshTray() { if (tray) try { tray.setContextMenu(trayMenu()); } catch (e) {} }
           function createTray() {
             tray = new Tray(trayIcon());
-            tray.setToolTip('Opferchat');
+            tray.setToolTip('Ockerchat');
             tray.on('click', () => showWin());
             tray.on('double-click', () => showWin());
             refreshTray();
@@ -333,9 +335,9 @@ jobs:
             return AU.checkForUpdates().then(r => {
               const v = r && r.updateInfo && r.updateInfo.version;
               const newer = !!(v && v !== app.getVersion() && r.isUpdateAvailable !== false);
-              if (manual && !newer) toast('Opferchat ' + app.getVersion(), t('noUpd'), 'upd');
+              if (manual && !newer) toast('Ockerchat ' + app.getVersion(), t('noUpd'), 'upd');
               return { ok: true, available: newer ? v : '' };
-            }).catch(() => { if (manual) toast('Opferchat', t('updErr'), 'upd'); return { ok: false }; });
+            }).catch(() => { if (manual) toast('Ockerchat', t('updErr'), 'upd'); return { ok: false }; });
           }
           function installUpdate() {
             if (!AU || !updReady) return;
@@ -440,7 +442,7 @@ jobs:
           function main() {
             app.setAppUserModelId(APP_ID);
             /* Ohne „Electron“ in der Kennung, sonst lehnt Google die Anmeldung ab */
-            try { app.userAgentFallback = app.userAgentFallback.replace(/\s?Electron\/\S+/i, '').replace(/\s?opferchat-desktop\/\S+/i, '').replace(/\s?Opferchat\/\S+/i, '') + ' OpferchatDesktop/' + app.getVersion(); } catch (e) {}
+            try { app.userAgentFallback = app.userAgentFallback.replace(/\s?Electron\/\S+/i, '').replace(/\s?opferchat-desktop\/\S+/i, '').replace(/\s?Ockerchat\/\S+/i, '') + ' OpferchatDesktop/' + app.getVersion(); } catch (e) {}
 
             if (!app.requestSingleInstanceLock()) { app.quit(); return; }
             app.on('second-instance', (e, argv) => { if (!argv.includes(HIDDEN_ARG)) showWin(); });
@@ -496,7 +498,7 @@ jobs:
               on: (k, f) => { if (subs[k] && typeof f === 'function') subs[k].add(f); }
             });
 
-            /* Zahl auf dem Taskleisten-Symbol und Punkt im Infobereich, aus dem Seitentitel „(3) Opferchat“ */
+            /* Zahl auf dem Taskleisten-Symbol und Punkt im Infobereich, aus dem Seitentitel „(3) Ockerchat“ */
             let last = -1, base = null, baseTried = false;
             const loadBase = () => new Promise(res => {
               if (base || baseTried) return res(base);
@@ -640,7 +642,7 @@ jobs:
           <head>
           <meta charset="utf-8">
           <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
-          <title>Opferchat</title>
+          <title>Ockerchat</title>
           <style>
           html,body{margin:0;height:100%}
           body{display:grid;place-items:center;background:#1d2340;color:#fff;font:16px "Segoe UI",system-ui,sans-serif;text-align:center}
@@ -651,7 +653,7 @@ jobs:
           </style>
           </head>
           <body>
-          <div><h2 id="t">Keine Verbindung</h2><p id="x">Opferchat braucht Internet.</p><button type="button" id="b">Nochmal versuchen</button><small id="a"></small></div>
+          <div><h2 id="t">Keine Verbindung</h2><p id="x">Ockerchat braucht Internet.</p><button type="button" id="b">Nochmal versuchen</button><small id="a"></small></div>
           <script>
           let tx = {};
           try { tx = JSON.parse(decodeURIComponent(location.hash.slice(1))) || {}; } catch (e) {}
@@ -667,22 +669,22 @@ jobs:
           cat > package.json <<'EOF'
           {
             "name": "opferchat-desktop",
-            "productName": "Opferchat",
+            "productName": "Ockerchat",
             "version": "1.0.0",
-            "description": "Opferchat für Windows",
-            "author": "Opferchat",
+            "description": "Ockerchat für Windows",
+            "author": "Ockerchat",
             "homepage": "https://opferchat.com",
             "main": "main.js",
             "private": true,
             "build": {
               "appId": "com.opferchat.desktop",
-              "productName": "Opferchat",
-              "copyright": "Opferchat",
+              "productName": "Ockerchat",
+              "copyright": "Ockerchat",
               "directories": { "output": "dist", "buildResources": "build" },
               "files": ["main.js", "preload.js", "picker_preload.js", "picker.html", "offline.html", "icon.png"],
-              "win": { "target": [{ "target": "nsis", "arch": ["x64"] }], "icon": "build/icon.png", "artifactName": "Opferchat-Setup.${ext}" },
-              "nsis": { "oneClick": true, "perMachine": false, "createDesktopShortcut": true, "createStartMenuShortcut": true, "shortcutName": "Opferchat",
-                "runAfterFinish": true, "deleteAppDataOnUninstall": false, "include": "build/installer.nsh", "artifactName": "Opferchat-Setup.${ext}" },
+              "win": { "target": [{ "target": "nsis", "arch": ["x64"] }], "icon": "build/icon.png", "artifactName": "Ockerchat-Setup.${ext}" },
+              "nsis": { "oneClick": true, "perMachine": false, "createDesktopShortcut": true, "createStartMenuShortcut": true, "shortcutName": "Ockerchat",
+                "runAfterFinish": true, "deleteAppDataOnUninstall": false, "include": "build/installer.nsh", "artifactName": "Ockerchat-Setup.${ext}" },
               "publish": [{ "provider": "generic", "url": "https://github.com/BiccBouvier/Opferchat-App/releases/download/windows" }]
             }
           }
@@ -722,13 +724,14 @@ jobs:
           fi
           if [ -z "$LEVEL" ]; then echo "::error::Die Windows-App ließ sich nicht bauen."; exit 1; fi
           ls -la dist
-          test -f dist/Opferchat-Setup.exe
+          test -f dist/Ockerchat-Setup.exe
+          cp dist/Ockerchat-Setup.exe dist/Opferchat-Setup.exe   # alter Name für alte Download-Links
           test -f dist/latest.yml
           EV=$(node -p "require('./node_modules/electron/package.json').version")
           {
-            echo "Windows-App für Opferchat, Version 1.0.${{ github.run_number }}."
+            echo "Windows-App für Ockerchat, Version 1.0.${{ github.run_number }}."
             echo
-            echo "**Opferchat-Setup.exe** herunterladen und öffnen. Die App installiert sich, startet und kommt ins Startmenü und auf den Desktop."
+            echo "**Ockerchat-Setup.exe** herunterladen und öffnen. Die App installiert sich, startet und kommt ins Startmenü und auf den Desktop."
             echo
             echo "Windows zeigt beim ersten Mal vielleicht „Der Computer wurde durch Windows geschützt“. Dann auf „Weitere Informationen“ und „Trotzdem ausführen“ klicken. Das kommt, weil das Programm neu und nicht signiert ist."
             echo
@@ -740,11 +743,12 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: windows
-          name: Opferchat für Windows
+          name: Ockerchat für Windows
           body_path: release_body.md
           files: |
+            desk/dist/Ockerchat-Setup.exe
+            desk/dist/Ockerchat-Setup.exe.blockmap
             desk/dist/Opferchat-Setup.exe
-            desk/dist/Opferchat-Setup.exe.blockmap
             desk/dist/latest.yml
           make_latest: false
           overwrite_files: true

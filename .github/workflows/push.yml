@@ -55,7 +55,7 @@ jobs:
           EOF
           cat > worker.js <<'EOF'
           import { EK } from './ek_data.js';
-          // Opferchat Push: verschickt Push-Benachrichtigungen an die Android-App (Firebase Cloud Messaging), setzt Passwörter neu (auch „Passwort vergessen“ per E-Mail),
+          // Ockerchat Push: verschickt Push-Benachrichtigungen an die Android-App (Firebase Cloud Messaging), setzt Passwörter neu (auch „Passwort vergessen“ per E-Mail),
           // verbindet Gruppen mit Telegram und Discord (Brücke, /br/…),
           // liefert TURN-Zugangsdaten für Anrufe, löscht Konten endgültig (Owner) und räumt Konten auf, die 6 Monate nicht benutzt wurden
           const enc = new TextEncoder(), dec = new TextDecoder();
@@ -151,7 +151,7 @@ jobs:
               const dev = Object.keys(mine).length;
               if (!dev) return { n: 0, dev: 0 };
               budget.all = { [uid]: mine };
-              const n = await send(env, [uid], 'test', null, { title: 'Opferchat', body: 'Test: Push-Benachrichtigungen funktionieren.', channel: 'msgs', type: 'test', ttl: '300s' }, budget);
+              const n = await send(env, [uid], 'test', null, { title: 'Ockerchat', body: 'Test: Push-Benachrichtigungen funktionieren.', channel: 'msgs', type: 'test', ttl: '300s' }, budget);
               return { n, dev, e: n ? null : 'FCM' };
             }
             if (body.rq) {
@@ -329,7 +329,7 @@ jobs:
           async function warnPush(env, u, days) {
             const mine = (await db(env, 'push/' + u)) || {};
             if (!Object.keys(mine).length) return 0;
-            return send(env, [u], 'warn', null, { title: 'Opferchat', body: 'Du warst lange nicht da. In ' + days + ' Tagen wird dein Account gelöscht. Öffne Opferchat einmal, damit er bleibt.', channel: 'msgs', type: 'warn' }, { left: 6, all: { [u]: mine } });
+            return send(env, [u], 'warn', null, { title: 'Ockerchat', body: 'Du warst lange nicht da. In ' + days + ' Tagen wird dein Account gelöscht. Öffne Ockerchat einmal, damit er bleibt.', channel: 'msgs', type: 'warn' }, { left: 6, all: { [u]: mine } });
           }
           // Täglich mehrmals: angefangenes Löschen fertig machen, sonst den ältesten Account löschen, der 6 Monate nicht da war (vorher 2 Wochen Warnung)
           async function cron(env) {
@@ -447,9 +447,9 @@ jobs:
             return res;
           }
           /* ---------- Brücke zu Telegram und Discord ----------
-             Eine Opferchat-Gruppe wird von ihrem Admin mit einer Telegram-Gruppe und/oder einem Discord-Kanal verbunden (Code aus der App).
-             Telegram → Opferchat: Webhook /br/tg (sofort). Discord → Opferchat: Abruf jede Minute (Zeitplan) und alle paar Sekunden, solange jemand den Chat offen hat (/br/poll).
-             Opferchat → beide: nach dem Senden schickt die App die Nachricht (und Foto/Video/Sprachnachricht/Datei) an /br/out.
+             Eine Ockerchat-Gruppe wird von ihrem Admin mit einer Telegram-Gruppe und/oder einem Discord-Kanal verbunden (Code aus der App).
+             Telegram → Ockerchat: Webhook /br/tg (sofort). Discord → Ockerchat: Abruf jede Minute (Zeitplan) und alle paar Sekunden, solange jemand den Chat offen hat (/br/poll).
+             Ockerchat → beide: nach dem Senden schickt die App die Nachricht (und Foto/Video/Sprachnachricht/Datei) an /br/out.
              Fotos, Videos usw. von Telegram/Discord werden nicht in Firebase kopiert: die App holt sie über /br/f (nur für Mitglieder).
              Daten: bridges/<gid> (für Mitglieder lesbar: Name, wer, wann), brsec/<gid> (nur Server: Chat-IDs, Webhook), brtg/<chat>, brdc/<kanal>, brcode/<code>, brd/<gid>/<mid> (schon weitergeleitet). */
           const BRH = { ...CORS, 'Content-Type': 'application/json' };
@@ -512,7 +512,7 @@ jobs:
             const g = await db(env, 'groups/' + c.gid);
             return g && !g.dm ? { ...c, g } : null;
           }
-          /* Kurze Systemnachricht im Opferchat-Chat */
+          /* Kurze Systemnachricht im Ockerchat-Chat */
           async function brSys(env, gid, bs, t) {
             await db(env, 'chatmsgs/' + gid + '/' + pushId(), { m: 'PUT', b: { gid, uid: 'br', bs, bn: bs === 'tg' ? 'Telegram' : 'Discord', bx: 1, t: String(t).slice(0, 300), ts: Date.now() } });
           }
@@ -523,7 +523,7 @@ jobs:
             if (p === 'dc' && sec.ch) { const m = await db(env, 'brdc/' + sec.ch); if (m === gid) o['brdc/' + sec.ch] = null }
             await db(env, '', { m: 'PATCH', b: o });
             if (p === 'dc' && sec.wid && why !== 'gone') await dc(env, '/webhooks/' + sec.wid, { m: 'DELETE' });
-            if (p === 'tg' && sec.chat && why !== 'gone') await tg(env, 'sendMessage', { chat_id: sec.chat, text: 'Die Verbindung zu Opferchat wurde getrennt.' });
+            if (p === 'tg' && sec.chat && why !== 'gone') await tg(env, 'sendMessage', { chat_id: sec.chat, text: 'Die Verbindung zu Ockerchat wurde getrennt.' });
             try { await brSys(env, gid, p, (p === 'tg' ? 'Telegram' : 'Discord') + ': Verbindung getrennt') } catch (e) { }
             return { ok: 1 };
           }
@@ -571,14 +571,14 @@ jobs:
             const chat = String(m.chat.id);
             if (m.migrate_to_chat_id) { const gid = await db(env, 'brtg/' + chat); if (brKey(gid)) { const nc = String(m.migrate_to_chat_id); await db(env, '', { m: 'PATCH', b: { ['brtg/' + chat]: null, ['brtg/' + nc]: gid, ['brsec/' + gid + '/tg/chat']: nc } }) } return }
             const text = String(m.text || '');
-            const cmd = /^\/(start|opferchat)(@\w+)?(?:\s+(\S+))?/i.exec(text);
+            const cmd = /^\/(start|ockerchat|opferchat)(@\w+)?(?:\s+(\S+))?/i.exec(text);
             if (cmd) {
-              if (m.chat.type === 'private') { await tg(env, 'sendMessage', { chat_id: chat, text: 'Hallo! Ich verbinde Telegram-Gruppen mit Opferchat. Öffne in Opferchat die Gruppe → Infos → Telegram verbinden.' }); return }
-              if (!cmd[3]) { await tg(env, 'sendMessage', { chat_id: chat, text: 'So verbindest du diese Gruppe: In Opferchat die Gruppe öffnen → Infos → „Telegram verbinden“, dann hier /opferchat CODE schreiben.' }); return }
+              if (m.chat.type === 'private') { await tg(env, 'sendMessage', { chat_id: chat, text: 'Hallo! Ich verbinde Telegram-Gruppen mit Ockerchat. Öffne in Ockerchat die Gruppe → Infos → Telegram verbinden.' }); return }
+              if (!cmd[3]) { await tg(env, 'sendMessage', { chat_id: chat, text: 'So verbindest du diese Gruppe: In Ockerchat die Gruppe öffnen → Infos → „Telegram verbinden“, dann hier /ockerchat CODE schreiben.' }); return }
               const c = await brTakeCode(env, cmd[3], 'tg');
-              if (!c) { await tg(env, 'sendMessage', { chat_id: chat, text: 'Der Code stimmt nicht oder ist abgelaufen. Hol dir in Opferchat einen neuen.' }); return }
+              if (!c) { await tg(env, 'sendMessage', { chat_id: chat, text: 'Der Code stimmt nicht oder ist abgelaufen. Hol dir in Ockerchat einen neuen.' }); return }
               await brLink(env, c.gid, 'tg', { t: String(m.chat.title || 'Telegram').slice(0, 80) }, { chat }, chat, c.by);
-              await tg(env, 'sendMessage', { chat_id: chat, text: '✅ Verbunden mit der Opferchat-Gruppe „' + (c.g.name || 'Gruppe') + '“. Nachrichten gehen ab jetzt in beide Richtungen.' + (u._noPriv ? '' : '\nWichtig: Damit ich alle Nachrichten sehe, mach mich zum Admin dieser Gruppe.') });
+              await tg(env, 'sendMessage', { chat_id: chat, text: '✅ Verbunden mit der Ockerchat-Gruppe „' + (c.g.name || 'Gruppe') + '“. Nachrichten gehen ab jetzt in beide Richtungen.' + (u._noPriv ? '' : '\nWichtig: Damit ich alle Nachrichten sehe, mach mich zum Admin dieser Gruppe.') });
               await brSys(env, c.gid, 'tg', 'Mit der Telegram-Gruppe „' + (m.chat.title || '') + '“ verbunden');
               return;
             }
@@ -599,7 +599,7 @@ jobs:
             await db(env, 'chatmsgs/' + gid + '/' + pushId(), { m: 'PUT', b: msg });
             await brPush(env, gid, g, who, brPrev(msg));
           }
-          /* Opferchat → Telegram */
+          /* Ockerchat → Telegram */
           async function brToTg(env, sec, who, text, file, kind, gifUrl, sp) {
             const head = '<b>' + brEsc(who) + '</b>';
             const body = text ? (sp ? '<tg-spoiler>' + brEsc(text) + '</tg-spoiler>' : brEsc(text)) : '';
@@ -611,7 +611,7 @@ jobs:
               if (!j.ok && meth[0] !== 'sendDocument') j = await tg(env, 'sendDocument', mk('sendDocument', 'document'));
               return j;
             }
-            const extra = file ? '\n(' + (kind === 'vid' ? 'Video' : 'Datei') + ' zu groß für Telegram, in Opferchat ansehen)' : '';
+            const extra = file ? '\n(' + (kind === 'vid' ? 'Video' : 'Datei') + ' zu groß für Telegram, in Ockerchat ansehen)' : '';
             return tg(env, 'sendMessage', { chat_id: sec.chat, text: (head + (body ? ': ' + body : '') + brEsc(extra)).slice(0, 4096), parse_mode: 'HTML', link_preview_options: { is_disabled: false } });
           }
 
@@ -630,7 +630,7 @@ jobs:
             if (!sig || !ts || !(await brDcVerify(env, sig, ts, body))) return new Response('falsche Signatur', { status: 401 });
             const it = JSON.parse(body), R = o => new Response(JSON.stringify(o), { headers: { 'Content-Type': 'application/json' } });
             if (it.type === 1) return R({ type: 1 });
-            if (it.type === 2 && it.data && it.data.name === 'opferchat') {
+            if (it.type === 2 && it.data && ['ockerchat', 'opferchat'].includes(it.data.name)) {
               ctx.waitUntil(brDcLink(env, it).then(t => dc(env, '/webhooks/' + it.application_id + '/' + it.token + '/messages/@original', { m: 'PATCH', b: { content: t } })).catch(e => console.log('dc link', String(e))));
               return R({ type: 5, data: { flags: 64 } });
             }
@@ -642,14 +642,14 @@ jobs:
             const perm = BigInt((it.member && it.member.permissions) || '0');
             if (!(perm & 8n) && !(perm & 16n) && !(perm & 536870912n)) return 'Nur wer Kanäle oder Webhooks verwalten darf, kann den Kanal verbinden.';
             const c = await brTakeCode(env, code, 'dc');
-            if (!c) return 'Der Code stimmt nicht oder ist abgelaufen. Hol dir in Opferchat einen neuen.';
-            const ch = String(it.channel_id), wh = await dc(env, '/channels/' + ch + '/webhooks', { m: 'POST', b: { name: 'Opferchat' } });
+            if (!c) return 'Der Code stimmt nicht oder ist abgelaufen. Hol dir in Ockerchat einen neuen.';
+            const ch = String(it.channel_id), wh = await dc(env, '/channels/' + ch + '/webhooks', { m: 'POST', b: { name: 'Ockerchat' } });
             if (!wh || !wh.id || !wh.token) return 'Ich darf in diesem Kanal keine Webhooks anlegen. Gib mir die Berechtigung „Webhooks verwalten“ und versuch es nochmal.';
             const last = String((BigInt(Date.now() - 1420070400000) << 22n));
             const name = it.channel && it.channel.name ? '#' + it.channel.name : '#Discord';
             await brLink(env, c.gid, 'dc', { t: name.slice(0, 80) }, { ch, wid: wh.id, wt: wh.token, last, gd: String(it.guild_id) }, ch, c.by);
             await brSys(env, c.gid, 'dc', 'Mit dem Discord-Kanal ' + name + ' verbunden');
-            return '✅ Dieser Kanal ist jetzt mit der Opferchat-Gruppe „' + (c.g.name || 'Gruppe') + '“ verbunden. Nachrichten gehen ab jetzt in beide Richtungen.';
+            return '✅ Dieser Kanal ist jetzt mit der Ockerchat-Gruppe „' + (c.g.name || 'Gruppe') + '“ verbunden. Nachrichten gehen ab jetzt in beide Richtungen.';
           }
           const snowGt = (a, b) => a.length !== b.length ? a.length > b.length : a > b;
           function brDcText(m) {
@@ -712,20 +712,20 @@ jobs:
             for (const [gid, s] of Object.entries(all)) { if (!s || !s.dc || !brKey(gid)) continue; if (++k > 8) break; try { n += (await brDcPoll(env, gid, s.dc, true)).n || 0 } catch (e) { console.log('dc poll', gid, String(e)) } }
             return { n, k };
           }
-          /* Opferchat → Discord (Webhook: eigener Name pro Nachricht) */
+          /* Ockerchat → Discord (Webhook: eigener Name pro Nachricht) */
           async function brToDc(env, gid, sec, who, text, file, gifUrl, sp) {
             let content = text ? (sp ? '||' + text.replace(/\|\|/g, '| |') + '||' : text) : '';
             if (gifUrl) content = (content ? content + '\n' : '') + gifUrl;
             let big = false;
-            if (file && file.size > DCMAX) { big = true; content = (content ? content + '\n' : '') + '(Datei zu groß für Discord, in Opferchat ansehen)' }
+            if (file && file.size > DCMAX) { big = true; content = (content ? content + '\n' : '') + '(Datei zu groß für Discord, in Ockerchat ansehen)' }
             const fd = new FormData();
-            fd.append('payload_json', JSON.stringify({ username: (who + ' · Opferchat').replace(/discord/ig, 'D1scord').slice(0, 80), content: content.slice(0, 2000), allowed_mentions: { parse: [] } }));
+            fd.append('payload_json', JSON.stringify({ username: (who + ' · Ockerchat').replace(/discord/ig, 'D1scord').slice(0, 80), content: content.slice(0, 2000), allowed_mentions: { parse: [] } }));
             if (file && !big) fd.append('files[0]', file, (sp ? 'SPOILER_' : '') + (file.name || 'datei'));
             const r = await dc(env, '/webhooks/' + sec.wid + '/' + sec.wt + '?wait=false', { m: 'POST', form: fd });
             if (r && r._s === 404) await brUnlink(env, gid, 'dc', 'gone');
             return r;
           }
-          /* Nachricht aus Opferchat weitergeben (App ruft das nach dem Senden auf; Fotos usw. schickt die App mit) */
+          /* Nachricht aus Ockerchat weitergeben (App ruft das nach dem Senden auf; Fotos usw. schickt die App mit) */
           const BRGIF = /^https:\/\/media\d*\.giphy\.com\/media\/[A-Za-z0-9]{5,30}\/[a-z0-9_]+\.gif$/;
           async function brOut(env, uid, req) {
             const ct = req.headers.get('Content-Type') || '';
@@ -745,7 +745,7 @@ jobs:
             if (m.sng && m.sng.t) text = (text ? text + '\n' : '') + '🎵 ' + m.sng.t + ' – ' + (m.sng.a || '') + (m.sng.d ? ' https://www.deezer.com/track/' + m.sng.d : '');
             if (m.loc && m.loc.la != null) text = (text ? text + '\n' : '') + '📍 https://maps.google.com/?q=' + m.loc.la + ',' + m.loc.lo;
             if (m.po) text = '📊 ' + text;
-            if (m.once) { text = '📷 Einmalbild (nur in Opferchat zu sehen)'; file = null }
+            if (m.once) { text = '📷 Einmalbild (nur in Ockerchat zu sehen)'; file = null }
             if (m.cl) return { n: 0 };
             const kind = m.img || m.stc || m.stk ? 'img' : m.vid ? 'vid' : m.aud ? 'aud' : 'file';
             const gifUrl = m.gif && BRGIF.test(String(b.u || '')) ? b.u : null;
@@ -807,7 +807,7 @@ jobs:
               if (req.method === 'GET' && url.pathname === '/ek') { try { return ek(url) } catch (e) { return new Response('{"u":""}', { headers: { ...CORS, 'Content-Type': 'application/json' } }) } }
               if (req.method === 'GET' && url.pathname === '/mu') { try { return await mu(url, env, ctx) } catch (e) { console.log('mu', String(e)); return new Response('{"e":"musik"}', { status: 502, headers: { ...CORS, 'Content-Type': 'application/json' } }) } }
               if (url.pathname.startsWith('/br/')) { try { return await brRoute(env, req, url, ctx) } catch (e) { console.log('br', String(e)); return new Response('Fehler', { status: 500, headers: CORS }) } }
-              if (req.method === 'GET') return new Response('Opferchat Push läuft', { headers: CORS });
+              if (req.method === 'GET') return new Response('Ockerchat Push läuft', { headers: CORS });
               if (!['/notify', '/pw', '/turn', '/purge', '/pwreset'].includes(url.pathname) || req.method !== 'POST') return new Response('nicht gefunden', { status: 404, headers: CORS });
               let tok, uid;
               try { tok = await verifyIdToken((req.headers.get('Authorization') || '').replace(/^Bearer /, ''), env.PROJECT_ID); uid = tok.sub } catch (e) { return new Response('nicht angemeldet', { status: 401, headers: CORS }) }
@@ -921,7 +921,7 @@ jobs:
           else
             echo "Kein Discord-Bot (Secrets DISCORD_TOKEN, DISCORD_APP_ID, DISCORD_PUBLIC_KEY). Gruppen lassen sich nicht mit Discord verbinden."
           fi
-          for i in $(seq 1 12); do T=$(curl -s --max-time 10 "$URL" || true); if echo "$T" | grep -q "Opferchat Push"; then echo "Push-Server antwortet"; break; fi; echo "warte auf $URL ($i)"; sleep 10; done
+          for i in $(seq 1 12); do T=$(curl -s --max-time 10 "$URL" || true); if echo "$T" | grep -q "Ockerchat Push"; then echo "Push-Server antwortet"; break; fi; echo "warte auf $URL ($i)"; sleep 10; done
           echo "URL=$URL" >> $GITHUB_ENV
           echo "Push-Server: $URL"
       - name: Telegram und Discord verbinden
@@ -930,12 +930,12 @@ jobs:
             SEC=$(printf '%s' "$TG_TOKEN" | sha256sum | cut -c1-48)
             R=$(curl -s "https://api.telegram.org/bot$TG_TOKEN/setWebhook" -d "url=$URL/br/tg" -d "secret_token=$SEC" --data-urlencode 'allowed_updates=["message","my_chat_member"]' -d "drop_pending_updates=true")
             echo "Telegram-Webhook: $R"
-            curl -s "https://api.telegram.org/bot$TG_TOKEN/setMyCommands" -H 'Content-Type: application/json' -d '{"commands":[{"command":"opferchat","description":"Diese Gruppe mit Opferchat verbinden"}]}' ; echo
+            curl -s "https://api.telegram.org/bot$TG_TOKEN/setMyCommands" -H 'Content-Type: application/json' -d '{"commands":[{"command":"ockerchat","description":"Diese Gruppe mit Ockerchat verbinden"}]}' ; echo
             curl -s "https://api.telegram.org/bot$TG_TOKEN/getMe" | node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>{try{const j=JSON.parse(d);console.log('Telegram-Bot: @'+j.result.username+(j.result.can_read_all_group_messages?' (sieht alle Nachrichten)':' – WICHTIG: bei @BotFather mit /setprivacy auf Disable stellen, sonst sieht der Bot in Gruppen nur Befehle'))}catch(e){console.log('::warning::Telegram-Bot antwortet nicht, Token prüfen')}})"
           fi
           if [ -n "$DC_TOKEN" ] && [ -n "$DC_APP" ] && [ -n "$DC_KEY" ]; then
             H="Authorization: Bot $DC_TOKEN"
-            R=$(curl -s -X PUT "https://discord.com/api/v10/applications/$DC_APP/commands" -H "$H" -H 'Content-Type: application/json' -d '[{"name":"opferchat","description":"Diesen Kanal mit einer Opferchat-Gruppe verbinden","options":[{"type":3,"name":"code","description":"Code aus Opferchat","required":true}],"contexts":[0],"default_member_permissions":"536870912"}]')
+            R=$(curl -s -X PUT "https://discord.com/api/v10/applications/$DC_APP/commands" -H "$H" -H 'Content-Type: application/json' -d '[{"name":"ockerchat","description":"Diesen Kanal mit einer Ockerchat-Gruppe verbinden","options":[{"type":3,"name":"code","description":"Code aus Ockerchat","required":true}],"contexts":[0],"default_member_permissions":"536870912"}]')
             echo "Discord-Befehl: $(echo "$R" | head -c 200)"
             sleep 15
             OK=0

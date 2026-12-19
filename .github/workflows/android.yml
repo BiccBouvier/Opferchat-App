@@ -36,7 +36,7 @@ jobs:
           done
           echo "Eingebaut (offiziell):"; cat opt_official_ok.txt; echo "Eingebaut (Community):"; cat opt_community_ok.txt
           cat > capacitor.config.json <<'EOF'
-          {"appId":"com.opferchat.app","appName":"Opferchat","webDir":"www",
+          {"appId":"com.opferchat.app","appName":"Ockerchat","webDir":"www",
            "server":{"url":"https://opferchat.com","androidScheme":"https","errorPath":"offline.html"},
            "appendUserAgent":"OpferchatApp/1","backgroundColor":"#1d2340",
            "android":{"allowMixedContent":false},
@@ -45,7 +45,7 @@ jobs:
           cat > www/offline.html <<'EOF'
           <!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
           <style>body{margin:0;height:100vh;display:grid;place-items:center;background:#1d2340;color:#fff;font:16px system-ui;text-align:center}button{margin-top:18px;padding:12px 22px;border:0;border-radius:14px;background:#ffe14d;font-weight:700;font-size:16px}</style></head>
-          <body><div><h2>Keine Verbindung</h2><p>Opferchat braucht Internet.<br>Prüf dein WLAN oder deine mobilen Daten.</p><button onclick="location.href='https://opferchat.com'">Nochmal versuchen</button></div></body></html>
+          <body><div><h2>Keine Verbindung</h2><p>Ockerchat braucht Internet.<br>Prüf dein WLAN oder deine mobilen Daten.</p><button onclick="location.href='https://opferchat.com'">Nochmal versuchen</button></div></body></html>
           EOF
           cp www/offline.html www/index.html
           npx cap add android
@@ -87,7 +87,7 @@ jobs:
               private PowerManager.WakeLock wl;
 
               static final class State {
-                  String name = "Opferchat";
+                  String name = "Ockerchat";
                   String status = "";
                   boolean muted = false;
                   boolean speaker = true;
@@ -301,7 +301,7 @@ jobs:
           import java.io.ByteArrayOutputStream;
           import java.io.InputStream;
 
-          /* Eigene Android-Funktionen fuer Opferchat. Die Webseite ruft sie ueber Capacitor.Plugins.OcNative auf. */
+          /* Eigene Android-Funktionen fuer Ockerchat. Die Webseite ruft sie ueber Capacitor.Plugins.OcNative auf. */
           @CapacitorPlugin(name = "OcNative")
           public class OcNativePlugin extends Plugin {
               static final int VERSION = 3;
@@ -333,7 +333,7 @@ jobs:
                   emit("callLaunch", new JSObject());
               }
 
-              /* Wird von MainActivity aufgerufen: Text oder Bild, das in Opferchat geteilt wurde. */
+              /* Wird von MainActivity aufgerufen: Text oder Bild, das in Ockerchat geteilt wurde. */
               static void handleIntent(Intent in) {
                   try {
                       if (in == null) return;
@@ -381,7 +381,7 @@ jobs:
                   try {
                       Context c = getContext();
                       Intent i = new Intent(c, CallService.class);
-                      i.putExtra("title", call.getString("title", "Opferchat"));
+                      i.putExtra("title", call.getString("title", "Ockerchat"));
                       i.putExtra("text", call.getString("text", "Anruf läuft"));
                       i.putExtra("video", Boolean.TRUE.equals(call.getBoolean("video", false)));
                       if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(i);
@@ -520,8 +520,8 @@ jobs:
               public void callUpdate(PluginCall call) {
                   JSObject d = call.getData();
                   CallService.State s = new CallService.State();
-                  s.name = d.optString("n", "Opferchat");
-                  if (s.name.isEmpty()) s.name = "Opferchat";
+                  s.name = d.optString("n", "Ockerchat");
+                  if (s.name.isEmpty()) s.name = "Ockerchat";
                   s.status = d.optString("st", "");
                   s.muted = d.optBoolean("m", false);
                   s.speaker = d.optBoolean("s", true);
@@ -767,7 +767,7 @@ jobs:
                   return activeGid != null && System.currentTimeMillis() < activeUntil;
               }
 
-              /* Push vom Opferchat-Dienst: {type:call, gid, by, n, v, g, ts} */
+              /* Push vom Ockerchat-Dienst: {type:call, gid, by, n, v, g, ts} */
               static void onPush(Context c, Map<String, String> d) {
                   if (d == null) return;
                   String gid = d.get("gid");
@@ -775,7 +775,7 @@ jobs:
                   /* Ist die App vorne, klingelt die Webseite selbst */
                   if (MainActivity.fg) return;
                   String name = d.get("n");
-                  if (name == null || name.trim().isEmpty()) name = "Opferchat";
+                  if (name == null || name.trim().isEmpty()) name = "Ockerchat";
                   if (name.length() > 60) name = name.substring(0, 60);
                   boolean video = "1".equals(d.get("v"));
                   String grp = d.get("g");
@@ -1722,10 +1722,12 @@ jobs:
           echo "Ergebnis: $LEVEL"
           BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
           $BT/zipalign -p -f 4 app/build/outputs/apk/release/app-release-unsigned.apk aligned.apk
-          $BT/apksigner sign --ks ../../opferchat.jks --ks-pass env:KEY_PASS --key-pass env:KEY_PASS --out ../../Opferchat.apk aligned.apk
-          $BT/apksigner verify ../../Opferchat.apk
+          $BT/apksigner sign --ks ../../opferchat.jks --ks-pass env:KEY_PASS --key-pass env:KEY_PASS --out ../../Ockerchat.apk aligned.apk
+          $BT/apksigner verify ../../Ockerchat.apk
+          # Gleiche Datei auch unter dem alten Namen (alte Download-Links funktionieren weiter)
+          cp ../../Ockerchat.apk ../../Opferchat.apk
           {
-            echo "Android-App für Opferchat. Herunterladen, öffnen und installieren."
+            echo "Android-App für Ockerchat. Herunterladen, öffnen und installieren."
             echo
             echo "Umfang: $LEVEL"
             echo
@@ -1744,7 +1746,7 @@ jobs:
           # 1) wie die volle App, nur ohne QR-Scanner (damit ohne eingebaute Programmbibliotheken)
           if grep -qx '@capacitor-mlkit/barcode-scanning' ../opt_community_ok.txt; then
             (cd .. && npm uninstall --no-audit --no-fund @capacitor-mlkit/barcode-scanning && npx cap sync android)
-            ./gradlew assembleRelease --no-daemon && sign Opferchat-ohne-QR.apk || echo "::warning::Testversion ohne QR-Scanner ließ sich nicht bauen"
+            ./gradlew assembleRelease --no-daemon && sign Ockerchat-ohne-QR.apk || echo "::warning::Testversion ohne QR-Scanner ließ sich nicht bauen"
           fi
           # 2) Basis: wie die App vor dieser Version, ohne Zusatz-Plugins und ohne eigene Android-Teile
           L=$(cat ../opt_official_ok.txt ../opt_community_ok.txt | grep -vx '@capacitor-mlkit/barcode-scanning' || true)
@@ -1753,21 +1755,22 @@ jobs:
           cp ../MainActivity.java.orig $P/MainActivity.java; rm -f $P/OcNativePlugin.java $P/CallService.java $P/IncomingCall.java $P/CallActionReceiver.java $P/OcMessagingService.java; sed -i '/oc-push/d' app/build.gradle
           cp app/src/main/AndroidManifest.xml.base app/src/main/AndroidManifest.xml
           python3 ../patch_manifest.py app/src/main/AndroidManifest.xml 0
-          ./gradlew assembleRelease --no-daemon && sign Opferchat-Basis.apk || echo "::warning::Basis-Testversion ließ sich nicht bauen"
+          ./gradlew assembleRelease --no-daemon && sign Ockerchat-Basis.apk || echo "::warning::Basis-Testversion ließ sich nicht bauen"
           ls -la ../../*.apk
           {
             echo
-            echo "Falls Opferchat.apk sich nicht installieren lässt, zum Testen:"
-            [ -f ../../Opferchat-ohne-QR.apk ] && echo "- Opferchat-ohne-QR.apk: alles außer dem QR-Scanner"
-            [ -f ../../Opferchat-Basis.apk ] && echo "- Opferchat-Basis.apk: nur die Grundfunktionen wie vorher"
+            echo "Falls Ockerchat.apk sich nicht installieren lässt, zum Testen:"
+            [ -f ../../Ockerchat-ohne-QR.apk ] && echo "- Ockerchat-ohne-QR.apk: alles außer dem QR-Scanner"
+            [ -f ../../Ockerchat-Basis.apk ] && echo "- Ockerchat-Basis.apk: nur die Grundfunktionen wie vorher"
           } >> ../../release_body.md
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0.${{ github.run_number }}
-          name: Opferchat App 1.0.${{ github.run_number }}
+          name: Ockerchat App 1.0.${{ github.run_number }}
           body_path: release_body.md
           files: |
+            Ockerchat.apk
             Opferchat.apk
-            Opferchat-ohne-QR.apk
-            Opferchat-Basis.apk
+            Ockerchat-ohne-QR.apk
+            Ockerchat-Basis.apk
           make_latest: true
