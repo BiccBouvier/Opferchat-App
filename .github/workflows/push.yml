@@ -56,7 +56,7 @@ jobs:
           cat > worker.js <<'EOF'
           import { EK } from './ek_data.js';
           // Ockerchat Push: verschickt Push-Benachrichtigungen an die Android-App (Firebase Cloud Messaging), setzt Passwörter neu (auch „Passwort vergessen“ per E-Mail),
-          // verbindet Gruppen mit Telegram und Discord (Brücke, /br/…),
+          // verbindet Gruppen mit Telegram und Discord (Brücke, /br/…), verkauft O/Place-Bots und lässt sie jede Minute ihre Fläche verteidigen (/pl/bot),
           // liefert TURN-Zugangsdaten für Anrufe, löscht Konten endgültig (Owner) und räumt Konten auf, die 6 Monate nicht benutzt wurden
           const enc = new TextEncoder(), dec = new TextDecoder();
           let AT = null, ATX = 0, JW = null, JWX = 0;
@@ -794,18 +794,124 @@ jobs:
             const b = await req.json().catch(() => ({}));
             return brJ(p === '/br/code' ? await brCode(env, uid, b) : p === '/br/unlink' ? await brUnlinkReq(env, uid, b) : await brPollReq(env, uid, b));
           }
+          /* ---------- O/Place-Bots: kaufen und verlängern (/pl/bot), jede Minute fremde Pixel auf geschützten Flächen zurückmalen ---------- */
+          const PLK = /^[0-9]{1,3}_[0-9]{1,3}$/;
+          function plCfg(c) {
+            c = c || {}; const o = { w: 100, h: 100, bp: 500000, bm: 2500, bh: 720 };
+            for (const k of Object.keys(o)) if (typeof c[k] === 'number' && Number.isFinite(c[k]) && c[k] >= 0) o[k] = c[k];
+            return o;
+          }
+          // Lesen und nur schreiben, wenn sich der Wert seitdem nicht geändert hat (ETag); sonst neu versuchen
+          async function dbTx(env, path, fn) {
+            for (let i = 0; i < 6; i++) {
+              const t = await accessToken(env), u = env.DB_URL + '/' + path + '.json?access_token=' + t;
+              const r = await fetch(u, { headers: { 'X-Firebase-ETag': 'true' } });
+              if (!r.ok) throw new Error('db ' + r.status + ' ' + path);
+              const et = r.headers.get('ETag'), cur = await r.json(), nv = fn(cur);
+              if (nv === undefined) return { cur, abort: true };
+              const w = await fetch(u, { method: 'PUT', headers: { 'if-match': et }, body: JSON.stringify(nv) });
+              if (w.ok) return { cur, val: nv };
+              if (w.status !== 412) throw new Error('db ' + w.status + ' ' + path);
+            }
+            throw new Error('busy ' + path);
+          }
+          function plBusy(all, keys, now) {
+            const out = []; if (!all) return out; const ks = new Set(keys);
+            for (const x of Object.values(all)) if (x && x.e > now && x.px) for (const k in x.px) if (ks.has(k)) out.push(k);
+            return out;
+          }
+          const plId = () => 'b' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+          async function plBot(env, uid, b) {
+            if (await db(env, 'bans/' + uid)) return { e: 'ban' };
+            const c = plCfg(await db(env, 'placecfg')), now = Date.now(), hrs = Number(b.h);
+            if (!Number.isInteger(hrs) || hrs < 1 || hrs > c.bh) return { e: 'h', bh: c.bh };
+            let keys = null, old = null, id = null;
+            if (b.id != null) {
+              id = String(b.id); if (!/^[A-Za-z0-9_-]{4,40}$/.test(id)) return { e: 'id' };
+              old = await db(env, 'placebot/' + id);
+              if (!old || old.u !== uid || !(old.e > now)) return { e: 'gone' };
+            } else {
+              if (!Array.isArray(b.px) || !b.px.length || b.px.length > 100000) return { e: 'px' };
+              keys = [...new Set(b.px.map(String))];
+              if (keys.length !== b.px.length || keys.some(k => { if (!PLK.test(k)) return true; const [x, y] = k.split('_').map(Number); return x >= c.w || y >= c.h })) return { e: 'px' };
+              if (keys.length > c.bm) return { e: 'max', m: c.bm };
+            }
+            const n = old ? (old.n || Object.keys(old.px || {}).length) : keys.length, price = n * hrs * c.bp;
+            if (!Number.isSafeInteger(price)) return { e: 'h', bh: c.bh };
+            // Erst schauen, ob die Fläche frei ist, dann bezahlen, dann den Bot anlegen (beides mit ETag, damit sich nichts überschneidet)
+            if (keys) { const busy = plBusy(await db(env, 'placebot'), keys, now); if (busy.length) return { e: 'busy', k: busy.slice(0, 500) } }
+            const pay = await dbTx(env, 'cr/' + uid + '/c', v => typeof v === 'number' && v >= price ? v - price : undefined);
+            if (pay.abort) return { e: 'cr', c: typeof pay.cur === 'number' ? pay.cur : 0, p: price };
+            const refund = async () => { try { await dbTx(env, 'cr/' + uid + '/c', v => (typeof v === 'number' ? v : 0) + price) } catch (e) { console.log('Bot-Erstattung fehlgeschlagen', uid, price, String(e)) } };
+            try {
+              if (old) {
+                const r = await dbTx(env, 'placebot/' + id, v => v && v.u === uid && v.e > Date.now() ? { ...v, e: v.e + hrs * 3600e3, hb: (v.hb || 0) + hrs } : undefined);
+                if (r.abort) { await refund(); return { e: 'gone' } }
+                return { ok: 1, id, e: r.val.e, c: pay.val, p: price };
+              }
+              // Die Farben, die der Bot verteidigt: so, wie die Fläche gerade aussieht (-1 = leer, wird weiß)
+              const pix = (await db(env, 'place/p')) || {}, px = {};
+              for (const k of keys) { const v = pix[k]; px[k] = v && typeof v.c === 'number' ? v.c : -1 }
+              id = plId();
+              const bot = { u: uid, n, s: now, e: now + hrs * 3600e3, hb: hrs, px };
+              const r = await dbTx(env, 'placebot', all => plBusy(all, keys, Date.now()).length ? undefined : { ...(all || {}), [id]: bot });
+              if (r.abort) { await refund(); return { e: 'busy', k: plBusy(r.cur, keys, Date.now()).slice(0, 500) } }
+              return { ok: 1, id, e: bot.e, c: pay.val, p: price };
+            } catch (e) { await refund(); throw e }
+          }
+          // Jede Minute: Pixel der letzten Minuten ansehen. Liegt ein fremder Pixel seit mindestens 45 Sekunden auf einer geschützten Fläche,
+          // malt der Bot die gemerkte Farbe zurück. Malt der Besitzer selbst dort, merkt sich der Bot die neue Farbe. Abgelaufene Bots fliegen raus.
+          async function plCron(env, maint) {
+            const ids = await db(env, 'placebot', { q: 'shallow=true' });
+            if (!ids) return { n: 0 };
+            const now = Date.now(), win = now - 6 * 60e3, ripe = now - 45e3;
+            let ch;
+            try { ch = await db(env, 'place/p', { q: 'orderBy=' + qv('t') + '&startAt=' + win }) }
+            catch (e) {
+              if (!/db 400/.test(String(e))) throw e;
+              // Ohne Index auf t (alte Regeln): alles lesen und selbst filtern
+              const all = (await db(env, 'place/p')) || {}; ch = {};
+              for (const [k, v] of Object.entries(all)) if (v && v.t >= win) ch[k] = v;
+            }
+            const cand = Object.entries(ch || {}).filter(([k, v]) => PLK.test(k) && v && typeof v.t === 'number' && v.t <= ripe);
+            if (!cand.length && !maint) return { n: 0 };
+            const bots = (await db(env, 'placebot')) || {}, at = new Map(), o = {};
+            for (const [id, b] of Object.entries(bots)) {
+              if (!b || !(b.e > now)) { if (!b || !(b.e > now - 60e3)) o['placebot/' + id] = null; continue }
+              for (const k in (b.px || {})) at.set(k, id);
+            }
+            let n = 0, own = 0;
+            for (const [k, v] of cand) {
+              const id = at.get(k); if (!id) continue;
+              const b = bots[id], want = b.px[k], col = typeof want === 'number' && want >= 0 ? want : 0xFFFFFF;
+              if (v.b === id && v.c === col) continue;
+              if (v.u === b.u && !v.b) { if (want !== v.c && typeof v.c === 'number') { o['placebot/' + id + '/px/' + k] = v.c; own++ } continue }
+              o['place/p/' + k] = { c: col, u: b.u, t: { '.sv': 'timestamp' }, b: id }; n++;
+            }
+            if (Object.keys(o).length) await db(env, '', { m: 'PATCH', b: o });
+            return { n, own, del: Object.keys(o).filter(x => /^placebot\/[^/]+$/.test(x)).length };
+          }
+          async function plRoute(env, req) {
+            let uid;
+            try { uid = (await verifyIdToken((req.headers.get('Authorization') || '').replace(/^Bearer /, ''), env.PROJECT_ID)).sub } catch (e) { return new Response('{"e":"auth"}', { status: 401, headers: { ...CORS, 'Content-Type': 'application/json' } }) }
+            try { const b = await req.json().catch(() => ({})); return new Response(JSON.stringify(await plBot(env, uid, b || {})), { headers: { ...CORS, 'Content-Type': 'application/json' } }) }
+            catch (e) { console.log('Bot', String(e)); return new Response('{"e":"server"}', { status: 500, headers: { ...CORS, 'Content-Type': 'application/json' } }) }
+          }
           export default {
             async scheduled(ev, env, ctx) {
               // Jede Minute: Discord-Nachrichten abholen. Zur vollen und halben Stunde stattdessen aufräumen (Konten nach 6 Monaten).
               const min = new Date(ev.scheduledTime || Date.now()).getUTCMinutes();
               if (min % 30 === 0) ctx.waitUntil(cron(env).then(r => console.log('cron', JSON.stringify(r))).catch(e => console.log('cron Fehler', String(e))));
               else ctx.waitUntil(brCron(env).then(r => { if (r.n) console.log('discord', JSON.stringify(r)) }).catch(e => console.log('discord Fehler', String(e))));
+              // Jede Minute: O/Place-Bots malen fremde Pixel auf ihrer Fläche zurück (alle 10 Minuten auch abgelaufene Bots aufräumen)
+              ctx.waitUntil(plCron(env, min % 10 === 5).then(r => { if (r.n || r.own || r.del) console.log('bots', JSON.stringify(r)) }).catch(e => console.log('bots Fehler', String(e))));
             },
             async fetch(req, env, ctx) {
               if (req.method === 'OPTIONS') return new Response(null, { headers: CORS });
               const url = new URL(req.url);
               if (req.method === 'GET' && url.pathname === '/ek') { try { return ek(url) } catch (e) { return new Response('{"u":""}', { headers: { ...CORS, 'Content-Type': 'application/json' } }) } }
               if (req.method === 'GET' && url.pathname === '/mu') { try { return await mu(url, env, ctx) } catch (e) { console.log('mu', String(e)); return new Response('{"e":"musik"}', { status: 502, headers: { ...CORS, 'Content-Type': 'application/json' } }) } }
+              if (url.pathname === '/pl/bot' && req.method === 'POST') return plRoute(env, req);
               if (url.pathname.startsWith('/br/')) { try { return await brRoute(env, req, url, ctx) } catch (e) { console.log('br', String(e)); return new Response('Fehler', { status: 500, headers: CORS }) } }
               if (req.method === 'GET') return new Response('Ockerchat Push läuft', { headers: CORS });
               if (!['/notify', '/pw', '/turn', '/purge', '/pwreset'].includes(url.pathname) || req.method !== 'POST') return new Response('nicht gefunden', { status: 404, headers: CORS });
